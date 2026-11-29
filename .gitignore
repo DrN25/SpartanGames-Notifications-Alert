@@ -1,0 +1,32 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Local cached API data & databases
+data/
+deltron_*.json
+ingram_*.json
+*.db
+*.sqlite
+*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Web
+node_modules/
+.next/
+dist/
+build/
+next-env.d.ts
+*.tsbuildinfo
+
+# IDE / OS
+.DS_Store
+Thumbs.db
