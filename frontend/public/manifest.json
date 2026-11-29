@@ -1,0 +1,16 @@
+{
+  "name": "Argos Desk — Mesa de Compras TI",
+  "short_name": "Argos Desk",
+  "description": "Monitor operativo de precios, stock por almacén y oportunidades en Deltron e Ingram Micro Perú",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f7f5",
+  "theme_color": "#ffffff",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

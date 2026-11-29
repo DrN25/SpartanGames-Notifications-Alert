@@ -1,0 +1,207 @@
+export interface ScoreBreakdown {
+  discount_pts?: number;
+  arbitrage_pts?: number;
+  promo_pts?: number;
+  logistics_pts?: number;
+  category_pts?: number;
+  promo_drop_pct?: number;
+  hist_drop_pct?: number;
+  arbitrage_pct?: number;
+  logistics_hub?: string;
+}
+
+export interface CompetitorOffer {
+  listing_id: number;
+  distributor: string;
+  dist_sku: string;
+  effective_price: number | null;
+  stock_total: number;
+}
+
+export interface DealItem {
+  id: number;
+  distributor: string;
+  dist_sku: string;
+  mini_code: string | null;
+  part_number: string | null;
+  brand: string | null;
+  title: string;
+  description_small: string | null;
+  category_name: string | null;
+  subcategory_name: string | null;
+  category_tier: "core" | "extended" | "software" | "accessories_other";
+  condition_name: string | null;
+  warranty: string | null;
+  url: string | null;
+  image_url: string | null;
+  price_regular: number | null;
+  price_promo: number | null;
+  effective_price: number | null;
+  fx_rate_pen: number | null;
+  promo_type: string | null;
+  promo_min_qty: number;
+  promo_text: string | null;
+  stock_total: number;
+  stock_arequipa: number;
+  stock_lima: number;
+  stock_other: number;
+  warehouses: Array<{ almacen_id: string; almacen_name: string; cantidad: number; hay_mas?: boolean }>;
+  transit: Array<{ fecha_llegada_estimada: string; disponible: number }>;
+  deal_score: number;
+  score_breakdown: ScoreBreakdown;
+  synced_at: string | null;
+  competitor: CompetitorOffer | null;
+}
+
+export interface DashboardStats {
+  total_skus: number;
+  in_stock: number;
+  arequipa_in_stock: number;
+  lima_in_stock: number;
+  unit_deals: number;
+  high_score_deals: number;
+  cross_matched_products: number;
+  categories: Array<{ name: string; count: number }>;
+}
+
+export interface HistoryPoint {
+  captured_at: string;
+  price_regular: number | null;
+  price_promo: number | null;
+  effective_price: number | null;
+  stock_total: number;
+  stock_arequipa: number;
+  stock_lima: number;
+  deal_score: number;
+}
+
+export interface SyncStatusResponse {
+  deltron: {
+    configured: boolean;
+    quota: {
+      used_24h: number;
+      limit_24h: number;
+      remaining_24h: number;
+      used_4h: number;
+      limit_4h: number;
+      remaining_4h: number;
+      can_sync_catalog: boolean;
+      next_4h_reset_at: string | null;
+      next_24h_reset_at: string | null;
+      last_api_sync_at: string | null;
+      last_analysis_at: string | null;
+      has_local_cache: boolean;
+      local_cache_updated_at: string | null;
+      scheduler_enabled: boolean;
+      next_scheduled_sync_at: string | null;
+      server_time: string;
+    };
+  };
+  ingram: {
+    configured: boolean;
+    env: string;
+    customer_number: string;
+  };
+  recent_runs: Array<{
+    id: number;
+    distributor: string;
+    trigger_type: string;
+    endpoint: string;
+    status: string;
+    items_fetched: number;
+    items_in_stock: number;
+    promos_found: number;
+    top_score: number;
+    error_message: string | null;
+    started_at: string;
+  }>;
+}
+
+export interface AlertRule {
+  id: number;
+  name: string;
+  min_deal_score: number;
+  require_arequipa_or_lima: boolean;
+  unit_deals_only: boolean;
+  allowed_tiers_json: string[];
+  keywords_json: string[];
+  channel: "in_app" | "whatsapp" | "both";
+  cooldown_hours: number;
+  is_active: boolean;
+}
+
+export interface SentAlert {
+  id: number;
+  listing_id: number;
+  channel: string;
+  deal_score: number;
+  effective_price: number | null;
+  title: string;
+  message_body: string;
+  llm_insight: string | null;
+  status: string;
+  is_read: boolean;
+  created_at: string;
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(path, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    cache: "no-store",
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: resp.statusText }));
+    throw new Error(err.detail || `Error HTTP ${resp.status}`);
+  }
+  return resp.json();
+}
+
+export const api = {
+  getStats: () => apiFetch<DashboardStats>("/api/deals/stats"),
+  getDeals: (params: Record<string, string | number | boolean>) => {
+    const sp = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== "" && v !== undefined && v !== null) sp.set(k, String(v));
+    });
+    return apiFetch<{ total: number; items: DealItem[] }>(`/api/deals?${sp.toString()}`);
+  },
+  searchCatalog: (params: Record<string, string | number | boolean>) => {
+    const sp = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== "" && v !== undefined && v !== null) sp.set(k, String(v));
+    });
+    return apiFetch<{ total: number; items: DealItem[] }>(`/api/catalog?${sp.toString()}`);
+  },
+  getListingDetail: (id: number) =>
+    apiFetch<{ item: DealItem; history: HistoryPoint[]; cross_distributor_matches: DealItem[] }>(
+      `/api/catalog/${id}`
+    ),
+  getSyncStatus: () => apiFetch<SyncStatusResponse>("/api/sync/status"),
+  triggerDeltronSync: (useCache = false) =>
+    apiFetch<{ items_fetched: number; top_score: number; alerts_created: number }>(
+      `/api/sync/deltron?use_cache=${useCache}`,
+      { method: "POST" }
+    ),
+  triggerIngramSync: () =>
+    apiFetch<{ items_fetched: number; top_score: number }>("/api/sync/ingram", { method: "POST" }),
+  refreshLiveSku: (listingId: number) =>
+    apiFetch<{ distributor: string; live: Record<string, unknown> }>(`/api/sync/live/${listingId}`, {
+      method: "POST",
+    }),
+  getInbox: () => apiFetch<{ unread_count: number; items: SentAlert[] }>("/api/alerts/inbox"),
+  markRead: (id: number) => apiFetch<{ ok: boolean }>(`/api/alerts/inbox/${id}/read`, { method: "POST" }),
+  getRules: () => apiFetch<AlertRule[]>("/api/alerts/rules"),
+  updateRule: (id: number, body: Partial<AlertRule>) =>
+    apiFetch<{ ok: boolean }>(`/api/alerts/rules/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  getIntegrations: () =>
+    apiFetch<{
+      openrouter: { configured: boolean; model: string };
+      whatsapp: { configured: boolean; recipient_configured: boolean };
+    }>("/api/alerts/integrations"),
+  testWhatsApp: (message: string, recipient?: string) =>
+    apiFetch<{ sent: boolean; status: string; preview?: string; error?: unknown }>(
+      "/api/alerts/whatsapp/test",
+      { method: "POST", body: JSON.stringify({ message, recipient: recipient || null }) }
+    ),
+};

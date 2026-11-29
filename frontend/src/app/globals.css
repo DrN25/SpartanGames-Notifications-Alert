@@ -1,0 +1,255 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-canvas: #f7f7f5;
+  --bg-surface: #ffffff;
+  --bg-well: #f1f2ee;
+  --bg-hover: #fafaf8;
+
+  --ink-primary: #141815;
+  --ink-secondary: #434c45;
+  --ink-muted: #5d665f;
+
+  --border-subtle: #e2e4de;
+  --border-strong: #c8ccc3;
+
+  --emerald-signal: #0b6e4f;
+  --emerald-soft: #eaf5f0;
+  --emerald-border: #b6dece;
+
+  --amber-signal: #925204;
+  --amber-soft: #fef6e4;
+  --amber-border: #efd291;
+
+  --danger-signal: #b42318;
+  --danger-soft: #fef0ee;
+  --danger-border: #f5c2bc;
+
+  --cobalt-signal: #164e96;
+  --cobalt-soft: #edf3fc;
+  --cobalt-border: #c4d8f6;
+
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.55, 0.055, 0.675, 0.19);
+  --dur-press: 120ms;
+  --dur-enter: 260ms;
+  --dur-exit: 180ms;
+
+  --shadow-overlay: 0 18px 42px -12px rgba(20, 24, 21, 0.16), 0 4px 12px -2px rgba(20, 24, 21, 0.07);
+}
+
+html {
+  font-size: 16px;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  min-height: 100vh;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Single hairline KPI strip without floating pastel boxes */
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+@media (min-width: 1024px) {
+  .kpi-strip {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+.kpi-cell {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+}
+
+@media (min-width: 1024px) {
+  .kpi-cell {
+    border-bottom: 0;
+  }
+  .kpi-cell:last-child {
+    border-right: 0;
+  }
+}
+
+@media (max-width: 1023px) {
+  .kpi-cell:nth-child(2n) {
+    border-right: 0;
+  }
+  .kpi-cell:last-child {
+    grid-column: span 2 / span 2;
+    border-right: 0;
+    border-bottom: 0;
+  }
+}
+
+/* Tactile button press and crisp surface feedback */
+.btn-tactile {
+  transition:
+    background-color 140ms var(--ease-enter),
+    border-color 140ms var(--ease-enter),
+    color 140ms var(--ease-enter),
+    transform var(--dur-press) var(--ease-enter);
+}
+
+.btn-tactile:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+/* Framed panel without static elevation shadow */
+.ledger-frame {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+}
+
+/* Subtle entrance animation (GPU opacity + transform only) */
+@keyframes ledgerFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-ledger-in {
+  animation: ledgerFadeIn var(--dur-enter) var(--ease-enter) both;
+}
+
+/* Drawer & Modal mounted transition primitives */
+.overlay-backdrop {
+  transition:
+    opacity var(--dur-enter) var(--ease-enter),
+    visibility var(--dur-enter);
+}
+
+.overlay-backdrop[data-open="false"] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--dur-exit) var(--ease-exit),
+    visibility var(--dur-exit);
+}
+
+.overlay-backdrop[data-open="true"] {
+  opacity: 1;
+  visibility: visible;
+}
+
+.drawer-sheet-right {
+  box-shadow: var(--shadow-overlay);
+  transition:
+    transform var(--dur-enter) var(--ease-enter),
+    width 200ms var(--ease-enter);
+}
+
+.drawer-sheet-right[data-open="false"] {
+  transform: translateX(102%);
+  transition: transform var(--dur-exit) var(--ease-exit);
+}
+
+.drawer-sheet-right[data-open="true"] {
+  transform: translateX(0);
+}
+
+.modal-panel {
+  box-shadow: var(--shadow-overlay);
+  transition:
+    transform var(--dur-enter) var(--ease-enter),
+    opacity var(--dur-enter) var(--ease-enter);
+}
+
+.overlay-backdrop[data-open="false"] .modal-panel {
+  opacity: 0;
+  transform: translateY(8px) scale(0.985);
+  transition:
+    transform var(--dur-exit) var(--ease-exit),
+    opacity var(--dur-exit) var(--ease-exit);
+}
+
+.overlay-backdrop[data-open="true"] .modal-panel {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+/* Accordion smooth height reveal via CSS grid */
+.accordion-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 220ms var(--ease-enter);
+}
+
+.accordion-grid[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.accordion-inner {
+  overflow: hidden;
+}
+
+/* Dedicated horizontally scrollable container for markdown/data tables in chatbot drawer */
+.chat-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background-color: var(--bg-surface);
+}
+
+.chat-table-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+
+.chat-table-scroll th,
+.chat-table-scroll td {
+  padding: 6px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.chat-table-scroll tr:last-child td {
+  border-bottom: 0;
+}
+
+/* Accessible focus outlines across all controls */
+:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
+}
+
+/* Respect reduced motion user preference */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
