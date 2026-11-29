@@ -1,0 +1,1 @@
+"""Notifications Alert backend package."""

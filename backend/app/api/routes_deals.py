@@ -1,0 +1,188 @@
+"""Endpoints for ranked deal opportunities, score breakdown, and summary stats."""
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import desc, func, select
+from sqlalchemy.orm import Session
+
+from app.db.models import Distributor, DistributorListing, MasterProduct
+from app.db.session import get_db
+
+router = APIRouter(prefix="/api/deals", tags=["deals"])
+
+
+def _serialize_listing(listing: DistributorListing, dist_code: str, competitor: dict | None = None) -> dict:
+    return {
+        "id": listing.id,
+        "distributor": dist_code,
+        "dist_sku": listing.dist_sku,
+        "mini_code": listing.mini_code,
+        "part_number": listing.part_number,
+        "brand": listing.brand_raw,
+        "title": listing.title,
+        "description_small": listing.description_small,
+        "category_name": listing.category_name,
+        "subcategory_name": listing.subcategory_name,
+        "category_tier": listing.category_tier,
+        "condition_name": listing.condition_name,
+        "warranty": listing.warranty,
+        "url": listing.url,
+        "image_url": listing.image_url,
+        "price_regular": listing.latest_price_regular,
+        "price_promo": listing.latest_price_promo,
+        "effective_price": listing.latest_effective_price,
+        "fx_rate_pen": listing.latest_fx_rate_pen,
+        "promo_type": listing.latest_promo_type,
+        "promo_min_qty": listing.latest_promo_min_qty,
+        "promo_text": listing.latest_promo_text,
+        "stock_total": listing.latest_stock_total,
+        "stock_arequipa": listing.latest_stock_arequipa,
+        "stock_lima": listing.latest_stock_lima,
+        "stock_other": listing.latest_stock_other,
+        "warehouses": listing.latest_warehouses_json or [],
+        "transit": listing.latest_transit_json or [],
+        "deal_score": listing.latest_deal_score,
+        "score_breakdown": listing.latest_score_breakdown or {},
+        "synced_at": listing.latest_synced_at.isoformat() if listing.latest_synced_at else None,
+        "competitor": competitor,
+    }
+
+
+@router.get("")
+def list_deals(
+    min_score: int = Query(default=20, ge=0, le=100),
+    hub: str = Query(default="all", pattern="^(all|arequipa|lima|arequipa_lima)$"),
+    unit_only: bool = Query(default=False),
+    in_stock_only: bool = Query(default=True),
+    tier: str = Query(default="all", pattern="^(all|core|extended|software|accessories_other)$"),
+    category: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    limit: int = Query(default=60, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return ranked deal opportunities filtered by score, logistics hub, promo type, and tier."""
+    stmt = (
+        select(DistributorListing, Distributor.code)
+        .join(Distributor, Distributor.id == DistributorListing.distributor_id)
+        .where(DistributorListing.is_active.is_(True), DistributorListing.latest_deal_score >= min_score)
+    )
+    if in_stock_only:
+        stmt = stmt.where(DistributorListing.latest_stock_total > 0)
+    if hub == "arequipa":
+        stmt = stmt.where(DistributorListing.latest_stock_arequipa > 0)
+    elif hub == "lima":
+        stmt = stmt.where(DistributorListing.latest_stock_lima > 0)
+    elif hub == "arequipa_lima":
+        stmt = stmt.where((DistributorListing.latest_stock_arequipa + DistributorListing.latest_stock_lima) > 0)
+    if unit_only:
+        stmt = stmt.where(
+            DistributorListing.latest_promo_type.in_(("UNIT_DISCOUNT", "GIFT_INCLUDED", "NO_PROMO"))
+        )
+    if tier != "all":
+        stmt = stmt.where(DistributorListing.category_tier == tier)
+    if category:
+        stmt = stmt.where(DistributorListing.category_name == category)
+    if q:
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            DistributorListing.title.ilike(like)
+            | DistributorListing.dist_sku.ilike(like)
+            | DistributorListing.part_number.ilike(like)
+            | DistributorListing.brand_raw.ilike(like)
+        )
+
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.execute(
+        stmt.order_by(desc(DistributorListing.latest_deal_score), desc(DistributorListing.latest_stock_arequipa))
+        .limit(limit)
+        .offset(offset)
+    ).all()
+
+    master_ids = [l.master_product_id for l, _ in rows if l.master_product_id]
+    comp_map: dict[int, list[dict]] = {}
+    if master_ids:
+        peers = db.execute(
+            select(DistributorListing, Distributor.code)
+            .join(Distributor, Distributor.id == DistributorListing.distributor_id)
+            .where(DistributorListing.master_product_id.in_(master_ids))
+        ).all()
+        for peer, pcode in peers:
+            if peer.master_product_id:
+                comp_map.setdefault(peer.master_product_id, []).append(
+                    {
+                        "listing_id": peer.id,
+                        "distributor": pcode,
+                        "dist_sku": peer.dist_sku,
+                        "effective_price": peer.latest_effective_price,
+                        "stock_total": peer.latest_stock_total,
+                    }
+                )
+
+    items = []
+    for listing, dcode in rows:
+        competitor = None
+        if listing.master_product_id:
+            others = [p for p in comp_map.get(listing.master_product_id, []) if p["listing_id"] != listing.id]
+            if others:
+                competitor = min(others, key=lambda p: p["effective_price"] or 999999)
+        items.append(_serialize_listing(listing, dcode, competitor))
+
+    return {"total": total, "items": items}
+
+
+@router.get("/stats")
+def dashboard_stats(db: Session = Depends(get_db)) -> dict:
+    """High-level KPIs for the dashboard header."""
+    total_skus = db.scalar(select(func.count(DistributorListing.id))) or 0
+    in_stock = db.scalar(select(func.count(DistributorListing.id)).where(DistributorListing.latest_stock_total > 0)) or 0
+    aqp_stock = db.scalar(select(func.count(DistributorListing.id)).where(DistributorListing.latest_stock_arequipa > 0)) or 0
+    lima_stock = db.scalar(select(func.count(DistributorListing.id)).where(DistributorListing.latest_stock_lima > 0)) or 0
+    unit_deals = (
+        db.scalar(
+            select(func.count(DistributorListing.id)).where(
+                DistributorListing.latest_stock_total > 0,
+                DistributorListing.latest_promo_type.in_(("UNIT_DISCOUNT", "GIFT_INCLUDED")),
+            )
+        )
+        or 0
+    )
+    high_score_deals = (
+        db.scalar(
+            select(func.count(DistributorListing.id)).where(
+                DistributorListing.latest_stock_total > 0,
+                DistributorListing.latest_deal_score >= 60,
+            )
+        )
+        or 0
+    )
+    matched_products = (
+        db.scalar(
+            select(func.count(MasterProduct.id)).where(
+                MasterProduct.id.in_(
+                    select(DistributorListing.master_product_id)
+                    .group_by(DistributorListing.master_product_id)
+                    .having(func.count(func.distinct(DistributorListing.distributor_id)) > 1)
+                )
+            )
+        )
+        or 0
+    )
+    categories = [
+        {"name": name, "count": cnt}
+        for name, cnt in db.execute(
+            select(DistributorListing.category_name, func.count(DistributorListing.id))
+            .where(DistributorListing.category_name.is_not(None))
+            .group_by(DistributorListing.category_name)
+            .order_by(desc(func.count(DistributorListing.id)))
+        ).all()
+    ]
+    return {
+        "total_skus": total_skus,
+        "in_stock": in_stock,
+        "arequipa_in_stock": aqp_stock,
+        "lima_in_stock": lima_stock,
+        "unit_deals": unit_deals,
+        "high_score_deals": high_score_deals,
+        "cross_matched_products": matched_products,
+        "categories": categories,
+    }

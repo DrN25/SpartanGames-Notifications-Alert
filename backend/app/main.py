@@ -1,0 +1,77 @@
+"""FastAPI application entrypoint with DB initialization and daily scheduled syncs."""
+
+from contextlib import asynccontextmanager
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.routes_alerts import router as alerts_router
+from app.api.routes_catalog import router as catalog_router
+from app.api.routes_deals import router as deals_router
+from app.api.routes_sync import router as sync_router
+from app.config import get_settings
+from app.db.session import SessionLocal, init_db
+from app.services.sync_service import ensure_seed_data, sync_deltron, sync_ingram
+
+scheduler = BackgroundScheduler(timezone="America/Lima")
+
+
+def _scheduled_daily_sync() -> None:
+    """Run scheduled catalog sync for configured distributors."""
+    with SessionLocal() as db:
+        try:
+            sync_deltron(db, trigger_type="cron")
+        except Exception as exc:
+            print(f"[cron] Deltron sync skipped/failed: {exc}")
+        try:
+            sync_ingram(db, trigger_type="cron")
+        except Exception as exc:
+            print(f"[cron] Ingram sync skipped/failed: {exc}")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    with SessionLocal() as db:
+        ensure_seed_data(db)
+
+    settings = get_settings()
+    if settings.enable_scheduler:
+        # 08:00 AM and 04:00 PM Lima/Arequipa time (uses 2 of 8 daily Deltron catalog calls)
+        scheduler.add_job(_scheduled_daily_sync, CronTrigger(hour="8,16", minute=0), id="daily_catalog_sync", replace_existing=True)
+        scheduler.start()
+    try:
+        yield
+    finally:
+        if scheduler.running:
+            scheduler.shutdown(wait=False)
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(
+        title="Notifications Alert — IT Distributor Deal Monitor",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[settings.frontend_origin, "http://127.0.0.1:3000"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    app.include_router(deals_router)
+    app.include_router(catalog_router)
+    app.include_router(sync_router)
+    app.include_router(alerts_router)
+
+    @app.get("/health")
+    def health() -> dict:
+        return {"status": "ok"}
+
+    return app
+
+
+app = create_app()
