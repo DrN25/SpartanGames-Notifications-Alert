@@ -8,7 +8,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes_alerts import router as alerts_router
 from app.api.routes_catalog import router as catalog_router
+from app.api.routes_chat import router as chat_router
 from app.api.routes_deals import router as deals_router
+from app.api.routes_images import router as images_router
 from app.api.routes_sync import router as sync_router
 from app.config import get_settings
 from app.db.session import SessionLocal, init_db
@@ -66,6 +68,8 @@ def create_app() -> FastAPI:
     app.include_router(catalog_router)
     app.include_router(sync_router)
     app.include_router(alerts_router)
+    app.include_router(chat_router)
+    app.include_router(images_router)
 
     @app.get("/health")
     def health() -> dict:

@@ -34,6 +34,8 @@ export interface DealItem {
   warranty: string | null;
   url: string | null;
   image_url: string | null;
+  local_image_url?: string | null;
+  image_source?: string | null;
   price_regular: number | null;
   price_promo: number | null;
   effective_price: number | null;
@@ -144,6 +146,49 @@ export interface SentAlert {
   created_at: string;
 }
 
+export interface ChatProductItem {
+  id: number;
+  distributor: string;
+  dist_sku: string;
+  part_number: string | null;
+  brand: string | null;
+  title: string;
+  category_name: string | null;
+  effective_price: number | null;
+  price_regular: number | null;
+  fx_rate_pen: number | null;
+  promo_type: string | null;
+  promo_min_qty: number;
+  promo_text: string | null;
+  stock_arequipa: number;
+  stock_lima: number;
+  stock_total: number;
+  deal_score: number;
+  url: string | null;
+  image_url: string | null;
+  local_image_url: string | null;
+}
+
+export interface ChatTurnResponse {
+  session_id: string;
+  message_id: number;
+  reply: string;
+  mode: "openrouter" | "local_fallback";
+  model: string;
+  used_tools: string[];
+  products: ChatProductItem[];
+  fallback_reason: string | null;
+  created_at: string;
+}
+
+export interface ImageStatsResponse {
+  total_listings: number;
+  total_cached: number;
+  deals_40_plus: number;
+  deals_40_plus_cached: number;
+  storage_bytes: number;
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(path, {
     ...init,
@@ -204,4 +249,54 @@ export const api = {
       "/api/alerts/whatsapp/test",
       { method: "POST", body: JSON.stringify({ message, recipient: recipient || null }) }
     ),
+  sendChat: (payload: {
+    session_id?: string | null;
+    message: string;
+    context_listing_id?: number | null;
+    context_sku?: string | null;
+  }) =>
+    apiFetch<ChatTurnResponse>("/api/chat", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getChatSession: (sessionId: string) =>
+    apiFetch<{
+      session_id: string;
+      title: string;
+      messages: Array<{
+        id: number;
+        role: "user" | "assistant";
+        content: string;
+        mode: string | null;
+        model: string | null;
+        used_tools: string[];
+        products: ChatProductItem[];
+        created_at: string;
+      }>;
+    }>(`/api/chat/sessions/${encodeURIComponent(sessionId)}`),
+  deleteChatSession: (sessionId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/chat/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+    }),
+  getImageStats: () => apiFetch<ImageStatsResponse>("/api/images/stats"),
+  enrichOfferImages: (minScore = 40, limit = 20) =>
+    apiFetch<{
+      processed: number;
+      cached: number;
+      from_distributor: number;
+      from_web: number;
+      failed: number;
+      total_cached_now: number;
+    }>(`/api/images/enrich?min_score=${minScore}&limit=${limit}`, { method: "POST" }),
+  fetchSingleImage: (listingId: number, force = false) =>
+    apiFetch<{
+      listing_id: number;
+      status: string;
+      source_type: string;
+      local_image_url: string | null;
+      width: number | null;
+      height: number | null;
+      size_bytes: number | null;
+      error_message: string | null;
+    }>(`/api/images/fetch/${listingId}?force=${force}`, { method: "POST" }),
 };

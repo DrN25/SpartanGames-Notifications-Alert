@@ -5,7 +5,9 @@ import {
   CheckCircle2,
   ChevronDown,
   ExternalLink,
+  ImagePlus,
   MessageSquareText,
+  Package,
   RefreshCw,
   Tag,
   Truck,
@@ -47,6 +49,7 @@ export function ProductDetailModal({
   const [renderedId, setRenderedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [refreshingLive, setRefreshingLive] = useState(false);
+  const [fetchingImage, setFetchingImage] = useState(false);
   const [liveResult, setLiveResult] = useState<string | null>(null);
   const [warehousesOpen, setWarehousesOpen] = useState(true);
   const [data, setData] = useState<{
@@ -135,7 +138,31 @@ export function ProductDetailModal({
     }
   }
 
+  async function handleFetchImage() {
+    if (!renderedId || fetchingImage) return;
+    setFetchingImage(true);
+    setLiveResult(null);
+    try {
+      const res = await api.fetchSingleImage(renderedId, true);
+      if (res.status === "cached") {
+        const updated = await api.getListingDetail(renderedId);
+        setData(updated);
+        setLiveResult(`Foto recuperada (${res.source_type === "web_search" ? "búsqueda web" : "mayorista"}) y guardada localmente.`);
+        onUpdated?.();
+      } else {
+        setLiveResult(res.error_message || "No se encontró imagen válida para este modelo.");
+      }
+    } catch (err: unknown) {
+      setLiveResult(
+        err instanceof Error ? err.message : "Error recuperando imagen del producto"
+      );
+    } finally {
+      setFetchingImage(false);
+    }
+  }
+
   const item = data?.item;
+  const displayImage = item?.local_image_url || item?.image_url || null;
 
   return (
     <div
@@ -154,34 +181,48 @@ export function ProductDetailModal({
       >
         {/* Top Modal Header */}
         <div className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-4">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="rounded border border-[var(--border-strong)] bg-[var(--bg-well)] px-2 py-0.5 font-mono font-semibold uppercase text-[var(--ink-primary)]">
-                {item?.distributor || "SKU"}
-              </span>
-              {item?.brand && (
-                <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-medium text-[var(--ink-secondary)]">
-                  {item.brand}
-                </span>
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="flex h-16 w-16 sm:h-20 sm:w-20 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-well)] p-1">
+              {displayImage ? (
+                <img
+                  src={displayImage}
+                  alt={item?.title || "Producto"}
+                  className="h-full w-full object-contain"
+                />
+              ) : (
+                <Package className="h-7 w-7 text-[var(--ink-muted)]" aria-hidden="true" />
               )}
-              {item && <ScoreBadge score={item.deal_score} />}
             </div>
-            <h2 className="mt-2 text-base sm:text-lg font-bold leading-snug text-[var(--ink-primary)]">
-              {item?.title || "Cargando ficha técnica..."}
-            </h2>
-            {item && (
-              <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-[var(--ink-muted)]">
-                <span>SKU: {item.dist_sku}</span>
-                {item.mini_code && <span>Minicódigo: {item.mini_code}</span>}
-                {item.part_number && <span>MPN: {item.part_number}</span>}
-                {item.category_name && (
-                  <span className="font-sans">
-                    {item.category_name}
-                    {item.subcategory_name ? ` / ${item.subcategory_name}` : ""}
+
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="rounded border border-[var(--border-strong)] bg-[var(--bg-well)] px-2 py-0.5 font-mono font-semibold uppercase text-[var(--ink-primary)]">
+                  {item?.distributor || "SKU"}
+                </span>
+                {item?.brand && (
+                  <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-medium text-[var(--ink-secondary)]">
+                    {item.brand}
                   </span>
                 )}
+                {item && <ScoreBadge score={item.deal_score} />}
               </div>
-            )}
+              <h2 className="mt-2 text-base sm:text-lg font-bold leading-snug text-[var(--ink-primary)]">
+                {item?.title || "Cargando ficha técnica..."}
+              </h2>
+              {item && (
+                <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-[var(--ink-muted)]">
+                  <span>SKU: {item.dist_sku}</span>
+                  {item.mini_code && <span>Minicódigo: {item.mini_code}</span>}
+                  {item.part_number && <span>MPN: {item.part_number}</span>}
+                  {item.category_name && (
+                    <span className="font-sans">
+                      {item.category_name}
+                      {item.subcategory_name ? ` / ${item.subcategory_name}` : ""}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           <button
@@ -244,6 +285,7 @@ export function ProductDetailModal({
                     onClick={() => {
                       handleSafeClose();
                       askAboutSku({
+                        listing_id: item.id,
                         dist_sku: item.dist_sku,
                         title: item.title,
                         effective_price: item.effective_price,
@@ -257,6 +299,21 @@ export function ProductDetailModal({
                     <MessageSquareText className="h-3.5 w-3.5 text-[var(--emerald-signal)]" aria-hidden="true" />
                     <span>Consultar en asistente</span>
                   </button>
+
+                  {!item.local_image_url && (
+                    <button
+                      type="button"
+                      disabled={fetchingImage}
+                      onClick={() => void handleFetchImage()}
+                      className="btn-tactile inline-flex items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                    >
+                      <ImagePlus
+                        className={`h-3.5 w-3.5 text-[var(--emerald-signal)] ${fetchingImage ? "animate-pulse" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <span>{fetchingImage ? "Buscando foto..." : "Buscar foto"}</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -391,9 +448,8 @@ export function ProductDetailModal({
                       <span>Almacenes y tránsito ({item.warehouses?.length ?? 0})</span>
                     </span>
                     <ChevronDown
-                      className={`h-3.5 w-3.5 transition-transform duration-200 ${
-                        warehousesOpen ? "rotate-180" : ""
-                      }`}
+                      className={`h-3.5 w-3.5 transition-transform duration-200 ${warehousesOpen ? "rotate-180" : ""
+                        }`}
                       aria-hidden="true"
                     />
                   </button>

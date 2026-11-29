@@ -8,14 +8,22 @@ import {
   ChevronLeft,
   ChevronRight,
   Filter,
+  ImagePlus,
   MessageSquareText,
+  Package,
   PackageCheck,
   RefreshCw,
   Search,
   SlidersHorizontal,
   Tag,
 } from "lucide-react";
-import { api, DashboardStats, DealItem, SyncStatusResponse } from "@/lib/api";
+import {
+  api,
+  DashboardStats,
+  DealItem,
+  ImageStatsResponse,
+  SyncStatusResponse,
+} from "@/lib/api";
 import { ScoreBadge } from "@/components/ScoreBadge";
 import { ProductDetailModal } from "@/components/ProductDetailModal";
 import { SyncConfirmModal } from "@/components/SyncConfirmModal";
@@ -41,6 +49,8 @@ export default function OpportunitiesPage() {
 
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
+  const [imageStats, setImageStats] = useState<ImageStatsResponse | null>(null);
+  const [enrichingImages, setEnrichingImages] = useState(false);
   const [deals, setDeals] = useState<DealItem[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -72,9 +82,14 @@ export default function OpportunitiesPage() {
 
   const loadMetadata = useCallback(async () => {
     try {
-      const [s, sync] = await Promise.all([api.getStats(), api.getSyncStatus()]);
+      const [s, sync, imgs] = await Promise.all([
+        api.getStats(),
+        api.getSyncStatus(),
+        api.getImageStats(),
+      ]);
       setStats(s);
       setSyncStatus(sync);
+      setImageStats(imgs);
     } catch {
       // Errors surfaced by deals request
     }
@@ -119,6 +134,30 @@ export default function OpportunitiesPage() {
   async function handleOpenSyncModal() {
     setSyncModalOpen(true);
     await loadMetadata();
+  }
+
+  async function handleEnrichImages() {
+    if (enrichingImages) return;
+    setEnrichingImages(true);
+    setNotice(null);
+    try {
+      const res = await api.enrichOfferImages(40, 20);
+      setNotice({
+        kind: "ok",
+        text: `Fotos procesadas: ${res.cached} nuevas en caché local (${res.from_distributor} de mayorista, ${res.from_web} encontradas en web). Total en caché: ${res.total_cached_now}.`,
+      });
+      await Promise.all([loadMetadata(), loadDeals()]);
+    } catch (err: unknown) {
+      setNotice({
+        kind: "err",
+        text:
+          err instanceof Error
+            ? err.message
+            : "No se pudo completar la recuperación de imágenes.",
+      });
+    } finally {
+      setEnrichingImages(false);
+    }
   }
 
   async function handleConfirmDeltronSync(useCache: boolean) {
@@ -414,8 +453,29 @@ export default function OpportunitiesPage() {
             </button>
           </div>
 
-          <div className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
-            {total.toLocaleString("es-PE")} resultados
+          <div className="flex flex-wrap items-center gap-2.5">
+            {imageStats && (
+              <button
+                type="button"
+                disabled={enrichingImages}
+                onClick={() => void handleEnrichImages()}
+                title="Descarga y guarda localmente fotos reales de mayoristas o web para ofertas activas (40+ pts)"
+                className="btn-tactile inline-flex items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-well)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+              >
+                <ImagePlus
+                  className={`h-3.5 w-3.5 text-[var(--emerald-signal)] ${enrichingImages ? "animate-pulse" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {enrichingImages
+                    ? "Buscando fotos..."
+                    : `Fotos ofertas: ${imageStats.deals_40_plus_cached}/${imageStats.deals_40_plus}`}
+                </span>
+              </button>
+            )}
+            <div className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+              {total.toLocaleString("es-PE")} resultados
+            </div>
           </div>
         </div>
       </section>
@@ -503,18 +563,38 @@ export default function OpportunitiesPage() {
                     <ScoreBadge score={item.deal_score} compact />
                   </div>
 
-                  {/* Product Title */}
-                  <div>
+                  {/* Product Thumbnail + Title */}
+                  <div className="flex items-start gap-3">
                     <button
                       type="button"
                       onClick={() => setSelectedListingId(item.id)}
-                      className="text-left text-[14px] font-semibold leading-snug text-[var(--ink-primary)] hover:text-[var(--emerald-signal)] transition-colors line-clamp-2"
+                      aria-label={`Ver ficha de ${item.title}`}
+                      className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)] p-1 hover:border-[var(--border-strong)]"
                     >
-                      {item.title}
+                      {item.local_image_url || item.image_url ? (
+                        <img
+                          src={item.local_image_url || item.image_url || ""}
+                          alt=""
+                          loading="lazy"
+                          className="h-full w-full object-contain"
+                        />
+                      ) : (
+                        <Package className="h-5 w-5 text-[var(--ink-muted)]" aria-hidden="true" />
+                      )}
                     </button>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-[var(--ink-muted)]">
-                      <span>SKU: {item.dist_sku}</span>
-                      {item.part_number && <span>MPN: {item.part_number}</span>}
+
+                    <div className="min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedListingId(item.id)}
+                        className="text-left text-[14px] font-semibold leading-snug text-[var(--ink-primary)] hover:text-[var(--emerald-signal)] transition-colors line-clamp-2"
+                      >
+                        {item.title}
+                      </button>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-[var(--ink-muted)]">
+                        <span>SKU: {item.dist_sku}</span>
+                        {item.part_number && <span>MPN: {item.part_number}</span>}
+                      </div>
                     </div>
                   </div>
 
@@ -608,6 +688,7 @@ export default function OpportunitiesPage() {
                       type="button"
                       onClick={() =>
                         askAboutSku({
+                          listing_id: item.id,
                           dist_sku: item.dist_sku,
                           title: item.title,
                           effective_price: item.effective_price,

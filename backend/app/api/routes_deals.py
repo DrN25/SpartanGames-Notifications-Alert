@@ -4,13 +4,32 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Distributor, DistributorListing, MasterProduct
+from app.db.models import Distributor, DistributorListing, MasterProduct, ProductImage
 from app.db.session import get_db
+from app.services.image_pipeline import is_placeholder_image_url
 
 router = APIRouter(prefix="/api/deals", tags=["deals"])
 
 
-def _serialize_listing(listing: DistributorListing, dist_code: str, competitor: dict | None = None) -> dict:
+def load_cached_images_map(db: Session, listing_ids: list[int]) -> dict[int, ProductImage]:
+    if not listing_ids:
+        return {}
+    imgs = db.scalars(select(ProductImage).where(ProductImage.listing_id.in_(listing_ids))).all()
+    return {img.listing_id: img for img in imgs}
+
+
+def _serialize_listing(
+    listing: DistributorListing,
+    dist_code: str,
+    competitor: dict | None = None,
+    cached_img: ProductImage | None = None,
+) -> dict:
+    local_image_url = (
+        f"/api/images/file/{cached_img.local_filename}"
+        if cached_img and cached_img.status == "cached" and cached_img.local_filename
+        else None
+    )
+    cleaned_image_url = None if is_placeholder_image_url(listing.image_url) else listing.image_url
     return {
         "id": listing.id,
         "distributor": dist_code,
@@ -26,7 +45,9 @@ def _serialize_listing(listing: DistributorListing, dist_code: str, competitor: 
         "condition_name": listing.condition_name,
         "warranty": listing.warranty,
         "url": listing.url,
-        "image_url": listing.image_url,
+        "image_url": cleaned_image_url,
+        "local_image_url": local_image_url,
+        "image_source": cached_img.source_type if cached_img and cached_img.status == "cached" else None,
         "price_regular": listing.latest_price_regular,
         "price_promo": listing.latest_price_promo,
         "effective_price": listing.latest_effective_price,
@@ -118,6 +139,7 @@ def list_deals(
                     }
                 )
 
+    img_map = load_cached_images_map(db, [l.id for l, _ in rows])
     items = []
     for listing, dcode in rows:
         competitor = None
@@ -125,7 +147,7 @@ def list_deals(
             others = [p for p in comp_map.get(listing.master_product_id, []) if p["listing_id"] != listing.id]
             if others:
                 competitor = min(others, key=lambda p: p["effective_price"] or 999999)
-        items.append(_serialize_listing(listing, dcode, competitor))
+        items.append(_serialize_listing(listing, dcode, competitor, img_map.get(listing.id)))
 
     return {"total": total, "items": items}
 

@@ -109,6 +109,9 @@ class DistributorListing(Base):
     distributor: Mapped["Distributor"] = relationship()
     master_product: Mapped["MasterProduct | None"] = relationship(back_populates="listings")
     snapshots: Mapped[list["PriceSnapshot"]] = relationship(back_populates="listing", cascade="all, delete-orphan")
+    product_image: Mapped["ProductImage | None"] = relationship(
+        back_populates="listing", uselist=False, cascade="all, delete-orphan"
+    )
 
 
 class SyncRun(Base):
@@ -228,3 +231,62 @@ class ApiTokenCache(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     meta_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class ProductImage(Base):
+    """Cached local product image metadata recovered from distributor or web lookup."""
+
+    __tablename__ = "product_images"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    listing_id: Mapped[int] = mapped_column(
+        ForeignKey("distributor_listings.id"), unique=True, nullable=False
+    )
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    local_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    content_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="pending", nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    listing: Mapped["DistributorListing"] = relationship(back_populates="product_image")
+
+
+class ChatSession(Base):
+    """Multi-turn conversational assistant thread."""
+
+    __tablename__ = "chat_sessions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    title: Mapped[str] = mapped_column(String(200), default="Nueva consulta", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    messages: Mapped[list["ChatMessage"]] = relationship(
+        back_populates="session",
+        cascade="all, delete-orphan",
+        order_by="ChatMessage.id",
+    )
+
+
+class ChatMessage(Base):
+    """Individual user or assistant turn persisted with structured product rows."""
+
+    __tablename__ = "chat_messages"
+    __table_args__ = (Index("ix_chat_msg_session_id", "session_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[str] = mapped_column(ForeignKey("chat_sessions.id"), nullable=False)
+    role: Mapped[str] = mapped_column(String(24), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    model_used: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    used_tools_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    products_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    session: Mapped["ChatSession"] = relationship(back_populates="messages")

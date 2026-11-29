@@ -15,14 +15,19 @@ import {
   GripVertical,
   Maximize2,
   Minimize2,
+  Package,
   RotateCcw,
   Send,
   Sparkles,
+  Wrench,
   X,
 } from "lucide-react";
-import { api, DealItem } from "@/lib/api";
+import { api, ChatProductItem } from "@/lib/api";
+
+const SESSION_STORAGE_KEY = "argos_desk_chat_session_id";
 
 export interface AssistantContextSku {
+  listing_id?: number;
   dist_sku: string;
   title: string;
   effective_price: number | null;
@@ -50,25 +55,80 @@ export function useWorkspace() {
   return ctx;
 }
 
-interface ChatMessage {
+interface ChatMessageItem {
   id: string;
   role: "assistant" | "user";
   text: string;
   timestamp: string;
-  rows?: DealItem[];
+  rows?: ChatProductItem[];
   sourceLabel?: string;
+  usedTools?: string[];
+  fallbackReason?: string | null;
 }
+
+const WELCOME_MESSAGE: ChatMessageItem = {
+  id: "welcome",
+  role: "assistant",
+  timestamp: "Ahora",
+  sourceLabel: "Asistente conectado al backend",
+  text: "Pregúntame por ofertas en Arequipa o Lima, comparativas por MPN, estado de cuota Deltron o análisis de promociones por unidad.",
+};
 
 const QUICK_PROMPTS = [
   "Top ofertas unitarias en Arequipa",
   "Resumen general de stock y precios",
-  "Buscar laptops Lenovo o HP en oferta",
-  "Mejores SSD o monitores con puntaje alto",
+  "Comparar laptops Lenovo o HP disponibles",
+  "Cuál es el estado actual de cuota Deltron",
 ];
 
 function formatUsd(val: number | null | undefined): string {
   if (val === null || val === undefined) return "S/D";
   return `$${val.toFixed(2)}`;
+}
+
+function renderInlineMarkdown(line: string): React.ReactNode[] {
+  const tokens = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return tokens.map((tok, i) => {
+    if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) {
+      return (
+        <strong key={i} className="font-semibold text-[var(--ink-primary)]">
+          {tok.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (tok.startsWith("`") && tok.endsWith("`") && tok.length > 2) {
+      return (
+        <code
+          key={i}
+          className="rounded border border-[var(--border-subtle)] bg-[var(--bg-well)] px-1 py-0.5 font-mono text-[11px] text-[var(--ink-primary)]"
+        >
+          {tok.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={i}>{tok}</React.Fragment>;
+  });
+}
+
+function FormattedReply({ text }: { text: string }) {
+  const lines = text.split(/\r?\n/);
+  return (
+    <div className="space-y-1.5">
+      {lines.map((rawLine, idx) => {
+        const line = rawLine.trim();
+        if (!line) return <div key={idx} className="h-1" />;
+        if (line.startsWith("- ") || line.startsWith("* ")) {
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-1">
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--emerald-signal)]" />
+              <span>{renderInlineMarkdown(line.slice(2))}</span>
+            </div>
+          );
+        }
+        return <p key={idx}>{renderInlineMarkdown(line)}</p>;
+      })}
+    </div>
+  );
 }
 
 export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
@@ -82,7 +142,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       const inbox = await api.getInbox();
       setUnreadCount(inbox.unread_count);
     } catch {
-      // Backend unreachable silently handled on layout badge
+      // Backend unreachable silently handled
     }
   }, []);
 
@@ -152,8 +212,9 @@ function AssistantDrawer({
   pendingPrompt,
   onConsumePendingPrompt,
 }: AssistantDrawerProps) {
-  const [drawerWidth, setDrawerWidth] = useState(430);
+  const [drawerWidth, setDrawerWidth] = useState(440);
   const [expanded, setExpanded] = useState(false);
+  const [sessionId, setSessionId] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [openrouterStatus, setOpenrouterStatus] = useState<{
@@ -161,21 +222,14 @@ function AssistantDrawer({
     model: string;
   } | null>(null);
 
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: "welcome",
-      role: "assistant",
-      timestamp: "Ahora",
-      sourceLabel: "Espacio preparado para OpenRouter",
-      text: "Aquí quedará integrado el asistente conversacional de compras con OpenRouter. Mientras conectamos el endpoint de chat, ya puedes consultar en tiempo real el catálogo y las ofertas indexadas en PostgreSQL usando los accesos rápidos o escribiendo un término.",
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatMessageItem[]>([WELCOME_MESSAGE]);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
+  const loadedHistoryRef = useRef(false);
 
   useEffect(() => {
     if (backdropRef.current) {
@@ -210,6 +264,43 @@ function AssistantDrawer({
       .getIntegrations()
       .then((res) => setOpenrouterStatus(res.openrouter))
       .catch(() => null);
+
+    if (!loadedHistoryRef.current) {
+      loadedHistoryRef.current = true;
+      const savedSid = window.localStorage.getItem(SESSION_STORAGE_KEY);
+      if (savedSid) {
+        setSessionId(savedSid);
+        api
+          .getChatSession(savedSid)
+          .then((sess) => {
+            if (sess.messages.length > 0) {
+              setMessages(
+                sess.messages.map((m) => ({
+                  id: `db-${m.id}`,
+                  role: m.role,
+                  text: m.content,
+                  timestamp: new Date(m.created_at).toLocaleTimeString("es-PE", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  }),
+                  rows: m.products,
+                  usedTools: m.used_tools,
+                  sourceLabel:
+                    m.role === "assistant"
+                      ? m.mode === "openrouter"
+                        ? `OpenRouter · ${m.model || "IA"}`
+                        : "Motor local PostgreSQL"
+                      : undefined,
+                }))
+              );
+            }
+          })
+          .catch(() => {
+            window.localStorage.removeItem(SESSION_STORAGE_KEY);
+            setSessionId(null);
+          });
+      }
+    }
   }, [open]);
 
   useEffect(() => {
@@ -225,6 +316,7 @@ function AssistantDrawer({
       window.removeEventListener("keydown", onKeyDown);
       window.clearTimeout(timer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   useEffect(() => {
@@ -268,96 +360,49 @@ function AssistantDrawer({
       minute: "2-digit",
     });
 
-    const userMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
-      role: "user",
-      text: query,
-      timestamp: nowLabel,
-    };
-    setMessages((prev) => [...prev, userMsg]);
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `u-${Date.now()}`,
+        role: "user",
+        text: query,
+        timestamp: nowLabel,
+      },
+    ]);
     setBusy(true);
 
     try {
-      const lower = query.toLowerCase();
+      const resp = await api.sendChat({
+        session_id: sessionId,
+        message: query,
+        context_listing_id: activeSku?.listing_id ?? null,
+        context_sku: activeSku?.dist_sku ?? null,
+      });
 
-      if (lower.includes("resumen") || lower.includes("stock") || lower.includes("estad")) {
-        const stats = await api.getStats();
-        const topDeals = await api.getDeals({
-          min_score: 50,
-          hub: "arequipa_lima",
-          in_stock_only: true,
-          limit: 4,
-        });
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `a-${Date.now()}`,
-            role: "assistant",
-            timestamp: nowLabel,
-            sourceLabel: "Consulta local PostgreSQL (/api/deals/stats)",
-            text: `Inventario activo: ${stats.in_stock.toLocaleString("es-PE")} productos con stock de ${stats.total_skus.toLocaleString("es-PE")} totales. En Arequipa hay ${stats.arequipa_in_stock.toLocaleString("es-PE")} SKUs disponibles, en Lima ${stats.lima_in_stock.toLocaleString("es-PE")}, y ${stats.high_score_deals} oportunidades con puntaje de 60 o más.`,
-            rows: topDeals.items,
-          },
-        ]);
-      } else if (lower.includes("arequipa") && !lower.includes("buscar")) {
-        const res = await api.getDeals({
-          hub: "arequipa",
-          unit_only: true,
-          in_stock_only: true,
-          min_score: 30,
-          limit: 6,
-        });
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `a-${Date.now()}`,
-            role: "assistant",
-            timestamp: nowLabel,
-            sourceLabel: "Consulta local PostgreSQL (/api/deals?hub=arequipa)",
-            text:
-              res.items.length > 0
-                ? `Encontré ${res.total} oportunidades por unidad disponibles en Arequipa. Aquí están las ${res.items.length} mejor puntuadas:`
-                : "No hay ofertas unitarias con puntaje >= 30 en Arequipa en este momento.",
-            rows: res.items,
-          },
-        ]);
-      } else {
-        const cleanTerms = query
-          .replace(/buscar|analizar|mejores|ofertas|con puntaje alto|en oferta|unidad|laptops?|o /gi, " ")
-          .replace(/[^\w\s-]/g, " ")
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean);
-
-        const keyword = activeSku?.dist_sku && query.includes(activeSku.dist_sku)
-          ? activeSku.dist_sku
-          : cleanTerms[0] || "";
-
-        const res = await api.getDeals({
-          q: keyword,
-          hub: "arequipa_lima",
-          in_stock_only: true,
-          min_score: 0,
-          limit: 6,
-        });
-
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `a-${Date.now()}`,
-            role: "assistant",
-            timestamp: nowLabel,
-            sourceLabel: keyword
-              ? `Búsqueda local (${keyword})`
-              : "Top oportunidades en Arequipa y Lima",
-            text:
-              res.items.length > 0
-                ? `Resultados ordenados por Deal Score${keyword ? ` para "${keyword}"` : ""} (${res.total} coincidencias en hubs principales):`
-                : `No encontré stock activo en Arequipa o Lima para "${keyword || query}". Cuando conectemos OpenRouter, el asistente ampliará sugerencias por equivalencia técnica.`,
-            rows: res.items,
-          },
-        ]);
+      if (resp.session_id && resp.session_id !== sessionId) {
+        setSessionId(resp.session_id);
+        window.localStorage.setItem(SESSION_STORAGE_KEY, resp.session_id);
       }
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${resp.message_id}`,
+          role: "assistant",
+          timestamp: new Date(resp.created_at).toLocaleTimeString("es-PE", {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+          text: resp.reply,
+          rows: resp.products,
+          usedTools: resp.used_tools,
+          fallbackReason: resp.fallback_reason,
+          sourceLabel:
+            resp.mode === "openrouter"
+              ? `OpenRouter · ${resp.model}`
+              : "Motor herramientas PostgreSQL",
+        },
+      ]);
     } catch (err: unknown) {
       setMessages((prev) => [
         ...prev,
@@ -368,8 +413,8 @@ function AssistantDrawer({
           sourceLabel: "Error de consulta",
           text:
             err instanceof Error
-              ? `No pude consultar el catálogo local: ${err.message}`
-              : "No pude consultar el catálogo local en este momento.",
+              ? `No pude procesar la consulta: ${err.message}`
+              : "Error inesperado consultando el asistente.",
         },
       ]);
     } finally {
@@ -377,22 +422,25 @@ function AssistantDrawer({
     }
   }
 
-  function handleResetConversation() {
+  async function handleResetConversation() {
+    if (sessionId) {
+      await api.deleteChatSession(sessionId).catch(() => null);
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+      setSessionId(null);
+    }
     onClearSku();
     setMessages([
       {
+        ...WELCOME_MESSAGE,
         id: `welcome-${Date.now()}`,
-        role: "assistant",
-        timestamp: "Ahora",
-        sourceLabel: "Conversación reiniciada",
-        text: "Espacio listo para consultar ofertas, validar stock en Arequipa/Lima o comparar referencias antes de emitir orden de compra.",
+        sourceLabel: "Sesión reiniciada",
       },
     ]);
   }
 
   function toggleExpandWidth() {
     if (expanded) {
-      setDrawerWidth(430);
+      setDrawerWidth(440);
       setExpanded(false);
     } else {
       setDrawerWidth(640);
@@ -417,7 +465,6 @@ function AssistantDrawer({
         className="drawer-sheet-right relative flex h-full w-full flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] md:w-[var(--drawer-w)]"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Left drag-resize handle on desktop */}
         <button
           type="button"
           aria-label="Ajustar ancho del panel del asistente"
@@ -453,7 +500,7 @@ function AssistantDrawer({
                 <span className="truncate font-mono text-[11px]">
                   {openrouterStatus?.configured
                     ? `OpenRouter · ${openrouterStatus.model}`
-                    : "Pendiente conectar OpenRouter"}
+                    : "Herramientas SQL activas · Falta OPENROUTER_API_KEY"}
                 </span>
               </div>
             </div>
@@ -462,9 +509,9 @@ function AssistantDrawer({
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={handleResetConversation}
-              title="Reiniciar conversación"
-              aria-label="Reiniciar conversación"
+              onClick={() => void handleResetConversation()}
+              title="Nueva conversación"
+              aria-label="Nueva conversación"
               className="btn-tactile rounded-md p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-well)] hover:text-[var(--ink-primary)]"
             >
               <RotateCcw className="h-4 w-4" aria-hidden="true" />
@@ -494,20 +541,22 @@ function AssistantDrawer({
           </div>
         </div>
 
-        {/* Status / Future OpenRouter wiring banner */}
-        <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-well)] px-5 py-2.5 text-xs text-[var(--ink-secondary)] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+        {/* Backend Status Strip */}
+        <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-well)] px-5 py-2 text-[11px] text-[var(--ink-secondary)] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
             <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--emerald-signal)]" aria-hidden="true" />
             <span className="truncate">
-              Espacio reservado para IA conversacional (ya consulta datos locales).
+              {openrouterStatus?.configured
+                ? "Tool-calling directo sobre inventario, precios históricos y cuotas."
+                : "Conectado a PostgreSQL con respaldo local hasta agregar OPENROUTER_API_KEY en .env."}
             </span>
           </div>
-          <span className="shrink-0 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--ink-primary)]">
-            Beta UI
+          <span className="shrink-0 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-primary)]">
+            {openrouterStatus?.configured ? "OpenRouter" : "Modo Local"}
           </span>
         </div>
 
-        {/* Active SKU Pill if launched from Product Detail */}
+        {/* Active SKU Pill */}
         {activeSku && (
           <div className="border-b border-[var(--emerald-border)] bg-[var(--emerald-soft)] px-5 py-2 flex items-center justify-between gap-2 text-xs">
             <div className="min-w-0">
@@ -537,26 +586,44 @@ function AssistantDrawer({
               className={`flex flex-col ${msg.role === "user" ? "items-end" : "items-start"}`}
             >
               <div
-                className={`max-w-[94%] rounded-lg px-3.5 py-2.5 text-[13.5px] leading-relaxed ${
+                className={`max-w-[95%] rounded-lg px-3.5 py-2.5 text-[13.5px] leading-relaxed ${
                   msg.role === "user"
                     ? "bg-[var(--ink-primary)] text-white"
                     : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-primary)]"
                 }`}
               >
                 {msg.sourceLabel && msg.role === "assistant" && (
-                  <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
-                    <Sparkles className="h-3 w-3 text-[var(--emerald-signal)]" aria-hidden="true" />
-                    <span>{msg.sourceLabel}</span>
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-[var(--ink-muted)]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Sparkles className="h-3 w-3 text-[var(--emerald-signal)]" aria-hidden="true" />
+                      <span>{msg.sourceLabel}</span>
+                    </span>
+                    {msg.usedTools && msg.usedTools.length > 0 && (
+                      <span className="inline-flex items-center gap-1 font-mono text-[10px] text-[var(--ink-muted)]">
+                        <Wrench className="h-2.5 w-2.5" aria-hidden="true" />
+                        <span>{msg.usedTools.join(", ")}</span>
+                      </span>
+                    )}
                   </div>
                 )}
-                <p>{msg.text}</p>
+
+                {msg.role === "assistant" ? (
+                  <FormattedReply text={msg.text} />
+                ) : (
+                  <p>{msg.text}</p>
+                )}
+
+                {msg.fallbackReason && (
+                  <div className="mt-2 rounded border border-[var(--amber-border)] bg-[var(--amber-soft)] px-2.5 py-1 text-[11px] text-[var(--amber-signal)]">
+                    {msg.fallbackReason}
+                  </div>
+                )}
 
                 {msg.rows && msg.rows.length > 0 && (
                   <div className="chat-table-scroll mt-3">
                     <table>
                       <thead>
                         <tr className="bg-[var(--bg-well)] text-[var(--ink-secondary)]">
-                          <th>SKU</th>
                           <th>Producto</th>
                           <th className="text-right">Precio</th>
                           <th className="text-right">AQP / LIM</th>
@@ -564,25 +631,49 @@ function AssistantDrawer({
                         </tr>
                       </thead>
                       <tbody>
-                        {msg.rows.map((r) => (
-                          <tr key={r.id}>
-                            <td className="font-mono text-[11px] font-medium text-[var(--ink-primary)]">
-                              {r.dist_sku}
-                            </td>
-                            <td className="max-w-[175px] truncate text-[var(--ink-secondary)]" title={r.title}>
-                              {r.title}
-                            </td>
-                            <td className="text-right font-mono tabular-nums font-medium">
-                              {formatUsd(r.effective_price)}
-                            </td>
-                            <td className="text-right font-mono tabular-nums text-[var(--ink-secondary)]">
-                              {r.stock_arequipa}/{r.stock_lima}
-                            </td>
-                            <td className="text-right font-mono tabular-nums font-semibold text-[var(--emerald-signal)]">
-                              {r.deal_score}
-                            </td>
-                          </tr>
-                        ))}
+                        {msg.rows.map((r) => {
+                          const thumb = r.local_image_url || r.image_url;
+                          return (
+                            <tr key={r.id}>
+                              <td>
+                                <div className="flex items-center gap-2">
+                                  <div className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-well)]">
+                                    {thumb ? (
+                                      <img
+                                        src={thumb}
+                                        alt=""
+                                        className="h-full w-full object-contain"
+                                        loading="lazy"
+                                      />
+                                    ) : (
+                                      <Package className="h-3.5 w-3.5 text-[var(--ink-muted)]" aria-hidden="true" />
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div
+                                      className="max-w-[165px] truncate font-medium text-[var(--ink-primary)]"
+                                      title={r.title}
+                                    >
+                                      {r.title}
+                                    </div>
+                                    <div className="font-mono text-[10px] text-[var(--ink-muted)]">
+                                      {r.dist_sku}
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="text-right font-mono tabular-nums font-medium">
+                                {formatUsd(r.effective_price)}
+                              </td>
+                              <td className="text-right font-mono tabular-nums text-[var(--ink-secondary)]">
+                                {r.stock_arequipa}/{r.stock_lima}
+                              </td>
+                              <td className="text-right font-mono tabular-nums font-semibold text-[var(--emerald-signal)]">
+                                {r.deal_score}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -597,7 +688,7 @@ function AssistantDrawer({
           {busy && (
             <div className="flex items-start">
               <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs text-[var(--ink-muted)]">
-                Consultando índice local en PostgreSQL...
+                Ejecutando herramientas y preparando respuesta...
               </div>
             </div>
           )}
@@ -607,7 +698,7 @@ function AssistantDrawer({
         {/* Quick Prompt Chips */}
         <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pt-3 pb-2">
           <div className="mb-2 text-[11px] font-medium text-[var(--ink-muted)]">
-            Consultas rápidas de prueba
+            Consultas rápidas
           </div>
           <div className="flex flex-wrap gap-1.5">
             {QUICK_PROMPTS.map((prompt) => (
@@ -638,7 +729,7 @@ function AssistantDrawer({
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Busca un producto, marca o pide resumen..."
+            placeholder="Pregunta por precios, MPN, stock en AQP o cuotas..."
             className="flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)] focus:outline-none"
           />
           <button
@@ -648,7 +739,7 @@ function AssistantDrawer({
             className="btn-tactile inline-flex h-9 items-center justify-center gap-1.5 rounded-md bg-[var(--ink-primary)] px-3.5 text-sm font-medium text-white hover:bg-[#262d28] disabled:opacity-40"
           >
             <Send className="h-4 w-4" aria-hidden="true" />
-            <span>Consultar</span>
+            <span>Enviar</span>
           </button>
         </form>
       </aside>

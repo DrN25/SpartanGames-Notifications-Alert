@@ -7,6 +7,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Package,
   Search,
 } from "lucide-react";
 import { api, DashboardStats, DealItem } from "@/lib/api";
@@ -269,21 +270,37 @@ export default function CatalogPage() {
                     </td>
 
                     <td className="px-4 py-3 align-top max-w-md">
-                      <div className="font-semibold text-[13px] text-[var(--ink-primary)] leading-snug line-clamp-2">
-                        {item.title}
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-muted)]">
-                        {item.brand && (
-                          <span className="font-medium text-[var(--ink-secondary)]">
-                            {item.brand}
-                          </span>
-                        )}
-                        {item.category_name && <span>{item.category_name}</span>}
-                        {item.promo_type && (
-                          <span className="rounded border border-[var(--amber-border)] bg-[var(--amber-soft)] px-1.5 py-0.2 text-[var(--amber-signal)] font-medium">
-                            Promo {item.promo_min_qty > 1 ? `${item.promo_min_qty}+ u.` : "1u"}
-                          </span>
-                        )}
+                      <div className="flex items-start gap-2.5">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-well)] p-0.5">
+                          {item.local_image_url || item.image_url ? (
+                            <img
+                              src={item.local_image_url || item.image_url || ""}
+                              alt=""
+                              loading="lazy"
+                              className="h-full w-full object-contain"
+                            />
+                          ) : (
+                            <Package className="h-4 w-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[13px] text-[var(--ink-primary)] leading-snug line-clamp-2">
+                            {item.title}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-muted)]">
+                            {item.brand && (
+                              <span className="font-medium text-[var(--ink-secondary)]">
+                                {item.brand}
+                              </span>
+                            )}
+                            {item.category_name && <span>{item.category_name}</span>}
+                            {item.promo_type && (
+                              <span className="rounded border border-[var(--amber-border)] bg-[var(--amber-soft)] px-1.5 py-0.2 text-[var(--amber-signal)] font-medium">
+                                Promo {item.promo_min_qty > 1 ? `${item.promo_min_qty}+ u.` : "1u"}
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     </td>
 

@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import asc, desc, func, select
 from sqlalchemy.orm import Session
 
-from app.api.routes_deals import _serialize_listing
+from app.api.routes_deals import _serialize_listing, load_cached_images_map
 from app.db.models import Distributor, DistributorListing, PriceSnapshot
 from app.db.session import get_db
 
@@ -51,7 +51,8 @@ def search_catalog(
         .limit(limit)
         .offset(offset)
     ).all()
-    return {"total": total, "items": [_serialize_listing(l, dcode) for l, dcode in rows]}
+    img_map = load_cached_images_map(db, [l.id for l, _ in rows])
+    return {"total": total, "items": [_serialize_listing(l, dcode, cached_img=img_map.get(l.id)) for l, dcode in rows]}
 
 
 @router.get("/{listing_id}")
@@ -82,8 +83,9 @@ def get_listing_detail(listing_id: int, db: Session = Depends(get_db)) -> dict:
         ).all()
         peers = [_serialize_listing(p, pc) for p, pc in peer_rows]
 
+    img_map = load_cached_images_map(db, [listing.id] + [p["id"] for p in peers])
     return {
-        "item": _serialize_listing(listing, dcode),
+        "item": _serialize_listing(listing, dcode, cached_img=img_map.get(listing.id)),
         "history": [
             {
                 "captured_at": s.captured_at.isoformat(),
