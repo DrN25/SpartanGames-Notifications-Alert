@@ -17,6 +17,7 @@ LIMA_IDS = {"000", "005", "007"}
 CATALOG_DAILY_LIMIT = 8
 CATALOG_4H_LIMIT = 4
 PERU_TZ = timezone(timedelta(hours=-5))
+SCHEDULED_SYNC_HOURS_LIMA = (8, 20)
 
 
 def _as_utc(dt: datetime | None) -> datetime | None:
@@ -27,12 +28,27 @@ def _as_utc(dt: datetime | None) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+def last_scheduled_lima_slot(now_utc: datetime) -> datetime:
+    """Return the most recent 08:00 or 20:00 America/Lima scheduled slot at or before now_utc."""
+    now_lima = now_utc.astimezone(PERU_TZ)
+    candidates: list[datetime] = []
+    for day_offset in (-1, 0):
+        base_date = (now_lima + timedelta(days=day_offset)).date()
+        for hour in SCHEDULED_SYNC_HOURS_LIMA:
+            cand = datetime(
+                base_date.year, base_date.month, base_date.day, hour, 0, 0, tzinfo=PERU_TZ
+            )
+            if cand <= now_lima:
+                candidates.append(cand)
+    return max(candidates).astimezone(timezone.utc)
+
+
 def _next_scheduled_lima_sync(now_utc: datetime) -> datetime:
     now_lima = now_utc.astimezone(PERU_TZ)
     candidates: list[datetime] = []
     for day_offset in (0, 1):
         base_date = (now_lima + timedelta(days=day_offset)).date()
-        for hour in (8, 16):
+        for hour in SCHEDULED_SYNC_HOURS_LIMA:
             cand = datetime(
                 base_date.year, base_date.month, base_date.day, hour, 0, 0, tzinfo=PERU_TZ
             )
@@ -222,6 +238,8 @@ class DeltronClient:
             "has_local_cache": has_local_cache,
             "local_cache_updated_at": local_cache_updated_at,
             "scheduler_enabled": self.settings.enable_scheduler,
+            "scheduled_hours_lima": list(SCHEDULED_SYNC_HOURS_LIMA),
+            "last_scheduled_slot_at": last_scheduled_lima_slot(now).isoformat(),
             "next_scheduled_sync_at": _next_scheduled_lima_sync(now).isoformat(),
             "server_time": now.isoformat(),
         }

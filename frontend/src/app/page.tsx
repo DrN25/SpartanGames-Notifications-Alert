@@ -7,6 +7,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Cpu,
   Filter,
   ImagePlus,
   MessageSquareText,
@@ -16,6 +17,7 @@ import {
   Search,
   SlidersHorizontal,
   Tag,
+  TrendingDown,
 } from "lucide-react";
 import {
   api,
@@ -29,7 +31,7 @@ import { ProductDetailModal } from "@/components/ProductDetailModal";
 import { SyncConfirmModal } from "@/components/SyncConfirmModal";
 import { useWorkspace } from "@/components/AssistantDrawer";
 
-const PAGE_SIZE = 24;
+const PAGE_SIZE = 20;
 
 const SCORE_PRESETS = [
   { value: 60, label: "60+ Destacadas" },
@@ -44,8 +46,102 @@ const HUB_OPTIONS = [
   { value: "all", label: "Todo el país" },
 ];
 
+function MiniTrendSparkline({
+  priceTrend,
+  stockTrend,
+}: {
+  priceTrend?: number[];
+  stockTrend?: number[];
+}) {
+  const prices = priceTrend && priceTrend.length > 0 ? priceTrend : [];
+  const stocks = stockTrend && stockTrend.length > 0 ? stockTrend : [];
+  const series = prices.length >= 2 ? prices : stocks.length >= 2 ? stocks : prices.length === 1 ? [prices[0], prices[0]] : [];
+
+  if (series.length < 2) {
+    return (
+      <div className="flex items-center justify-between rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ink-muted)]">
+        <span>Trazabilidad</span>
+        <span className="font-mono">Base inicial</span>
+      </div>
+    );
+  }
+
+  const w = 112;
+  const h = 24;
+  const pad = 3;
+  const minVal = Math.min(...series);
+  const maxVal = Math.max(...series);
+  const spread = maxVal - minVal;
+
+  const points = series.map((val, idx) => {
+    const x = pad + (idx / (series.length - 1)) * (w - pad * 2);
+    const y =
+      spread > 0
+        ? pad + (1 - (val - minVal) / spread) * (h - pad * 2)
+        : h / 2;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+
+  const latestPrice = prices[prices.length - 1];
+  const firstPrice = prices[0];
+  const latestStock = stocks[stocks.length - 1];
+  const firstStock = stocks[0];
+  const priceDelta =
+    prices.length >= 2 ? latestPrice - firstPrice : 0;
+  const stockDelta =
+    stocks.length >= 2 ? latestStock - firstStock : 0;
+
+  let trendText = `${series.length} capturas · Estable`;
+  let trendTone = "text-[var(--ink-muted)]";
+  if (Math.abs(priceDelta) >= 0.01) {
+    trendText =
+      priceDelta < 0
+        ? `Bajó $${Math.abs(priceDelta).toFixed(2)}`
+        : `Subió +$${priceDelta.toFixed(2)}`;
+    trendTone = priceDelta < 0 ? "text-[var(--emerald-signal)]" : "text-[var(--amber-signal)]";
+  } else if (stockDelta !== 0) {
+    trendText = `Stock ${stockDelta > 0 ? "+" : ""}${stockDelta} u.`;
+    trendTone = stockDelta > 0 ? "text-[var(--emerald-signal)]" : "text-[var(--amber-signal)]";
+  }
+
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+      <div className="min-w-0">
+        <div className="text-[10px] uppercase tracking-wide text-[var(--ink-muted)]">
+          Pulso histórico
+        </div>
+        <div className={`truncate font-mono text-[11px] font-medium tabular-nums ${trendTone}`}>
+          {trendText}
+        </div>
+      </div>
+      <svg
+        width={w}
+        height={h}
+        viewBox={`0 0 ${w} ${h}`}
+        className="shrink-0 overflow-visible"
+        aria-hidden="true"
+      >
+        <polyline
+          fill="none"
+          stroke={priceDelta > 0 ? "#925204" : "#0B6E4F"}
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          points={points.join(" ")}
+        />
+        <circle
+          cx={points[points.length - 1].split(",")[0]}
+          cy={points[points.length - 1].split(",")[1]}
+          r="2.4"
+          fill={priceDelta > 0 ? "#925204" : "#0B6E4F"}
+        />
+      </svg>
+    </div>
+  );
+}
+
 export default function OpportunitiesPage() {
-  const { askAboutSku, setAssistantOpen, refreshUnread } = useWorkspace();
+  const { askAboutSku, refreshUnread } = useWorkspace();
 
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
@@ -66,6 +162,7 @@ export default function OpportunitiesPage() {
   const [hub, setHub] = useState("arequipa_lima");
   const [minScore, setMinScore] = useState(60);
   const [tier, setTier] = useState("all");
+  const [priorityOnly, setPriorityOnly] = useState(false);
   const [unitOnly, setUnitOnly] = useState(false);
   const [inStockOnly, setInStockOnly] = useState(true);
   const [offset, setOffset] = useState(0);
@@ -103,6 +200,7 @@ export default function OpportunitiesPage() {
         hub,
         min_score: minScore,
         tier,
+        priority_only: priorityOnly,
         unit_only: unitOnly,
         in_stock_only: inStockOnly,
         limit: PAGE_SIZE,
@@ -121,7 +219,7 @@ export default function OpportunitiesPage() {
     } finally {
       setLoading(false);
     }
-  }, [qDebounced, hub, minScore, tier, unitOnly, inStockOnly, offset]);
+  }, [qDebounced, hub, minScore, tier, priorityOnly, unitOnly, inStockOnly, offset]);
 
   useEffect(() => {
     void loadMetadata();
@@ -192,32 +290,27 @@ export default function OpportunitiesPage() {
 
   return (
     <div className="space-y-5">
-      {/* Page Title & Sync Bar */}
+      {/* Stitch V3 Top Bar: Clear Operational Title + Scheduled Status + Quota Action */}
       <section className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--ink-primary)]">
+          <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--emerald-signal)] animate-live-dot" />
+            <span>Ciclos automáticos 08:00 y 20:00 (Lima) · Prioridad RAM y GPU</span>
+          </div>
+          <h1 className="mt-2 text-xl sm:text-2xl font-bold tracking-tight text-[var(--ink-primary)]">
             Oportunidades del día
           </h1>
-          <p className="mt-1 text-sm text-[var(--ink-secondary)]">
-            Ranking automatizado de 0 a 100 según caída de precio, promociones vigentes y stock en Arequipa y Lima.
+          <p className="mt-0.5 text-sm text-[var(--ink-secondary)]">
+            Mesa comparativa de precios (+IGV), trazabilidad de inventario Arequipa/Lima y ranking 0–100.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setAssistantOpen(true)}
-            className="btn-tactile inline-flex items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-well)]"
-          >
-            <MessageSquareText className="h-3.5 w-3.5 text-[var(--emerald-signal)]" aria-hidden="true" />
-            <span>Consultar ofertas con asistente</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => void handleOpenSyncModal()}
             title="Abrir confirmación, contador de cuota, cronómetro y opciones de re-análisis"
-            className="btn-tactile inline-flex items-center gap-2 rounded-md bg-[var(--ink-primary)] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#262d28]"
+            className="btn-tactile inline-flex items-center gap-2 rounded-md bg-[var(--ink-primary)] px-4 py-2 text-xs font-medium text-white hover:bg-[#262d28]"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${syncingMode ? "animate-spin" : ""}`}
@@ -258,7 +351,7 @@ export default function OpportunitiesPage() {
         </div>
       )}
 
-      {/* Single Hairline KPI Strip */}
+      {/* Stitch V3 KPI Strip: Arequipa highlighted in Solid Forest Emerald */}
       <section aria-label="Resumen operativo" className="kpi-strip animate-ledger-in">
         <div className="kpi-cell">
           <div className="text-xs font-medium text-[var(--ink-muted)]">
@@ -286,14 +379,15 @@ export default function OpportunitiesPage() {
           </div>
         </div>
 
-        <div className="kpi-cell bg-[var(--emerald-soft)]/40">
-          <div className="text-xs font-medium text-[var(--emerald-signal)]">
-            Stock en Arequipa
+        <div className="kpi-cell kpi-cell-emerald">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-white/90">
+            <span className="inline-block h-2 w-2 rounded-full bg-white animate-live-dot" />
+            <span>Stock en Arequipa</span>
           </div>
-          <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-[var(--emerald-signal)]">
+          <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-white">
             {stats ? stats.arequipa_in_stock.toLocaleString("es-PE") : "..."}
           </div>
-          <div className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">
+          <div className="mt-0.5 text-[11px] text-white/85">
             Entrega local sin flete externo
           </div>
         </div>
@@ -318,7 +412,9 @@ export default function OpportunitiesPage() {
             {stats ? stats.high_score_deals.toLocaleString("es-PE") : "..."}
           </div>
           <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-            {stats ? `${stats.unit_deals} promos desde 1 unid.` : "Alertables"}
+            {stats
+              ? `${stats.high_priority_in_stock ?? 0} RAM/GPU · ${stats.unit_deals} desde 1 u.`
+              : "Alertables"}
           </div>
         </div>
       </section>
@@ -329,7 +425,6 @@ export default function OpportunitiesPage() {
         className="ledger-frame p-4 space-y-3.5"
       >
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          {/* Search Input */}
           <div className="relative flex-1 max-w-xl">
             <Search
               className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]"
@@ -339,13 +434,12 @@ export default function OpportunitiesPage() {
               type="search"
               value={qInput}
               onChange={(e) => setQInput(e.target.value)}
-              placeholder="Buscar por modelo, marca, SKU o número de parte..."
+              placeholder="Buscar modelo, marca, SKU, RAM o RTX..."
               aria-label="Buscar oportunidades"
               className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] py-2 pl-9 pr-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)] focus:outline-none"
             />
           </div>
 
-          {/* Score Threshold Segmented Buttons */}
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ink-muted)]">
               <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
@@ -376,9 +470,9 @@ export default function OpportunitiesPage() {
           </div>
         </div>
 
-        {/* Second row: Hub, Tier, Toggles */}
+        {/* Second row: Hub, Tier, High Priority RAM/GPU toggle, Unit & Stock */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)]">
               <Filter className="h-3.5 w-3.5 text-[var(--ink-muted)]" aria-hidden="true" />
               <span>Hub:</span>
@@ -419,6 +513,33 @@ export default function OpportunitiesPage() {
             <button
               type="button"
               role="switch"
+              aria-checked={priorityOnly}
+              onClick={() => {
+                setPriorityOnly((prev) => {
+                  const next = !prev;
+                  if (next && minScore >= 60) {
+                    setMinScore(40);
+                  }
+                  return next;
+                });
+                setOffset(0);
+              }}
+              className={`btn-tactile inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${
+                priorityOnly
+                  ? "border-[var(--emerald-border)] bg-[var(--emerald-signal)] text-white"
+                  : "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald-signal)] hover:bg-[#dff1e9]"
+              }`}
+            >
+              <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                RAM y Gráficas
+                {stats?.high_priority_in_stock ? ` (${stats.high_priority_in_stock})` : ""}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="switch"
               aria-checked={unitOnly}
               onClick={() => {
                 setUnitOnly((prev) => !prev);
@@ -431,7 +552,7 @@ export default function OpportunitiesPage() {
               }`}
             >
               {unitOnly && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
-              <span>Promoción desde 1 unidad</span>
+              <span>Desde 1 unidad</span>
             </button>
 
             <button
@@ -480,18 +601,21 @@ export default function OpportunitiesPage() {
         </div>
       </section>
 
-      {/* Deals Grid */}
+      {/* Stitch V3: Wide Horizontal Comparative Workstation Rows */}
       {loading ? (
-        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
-          {Array.from({ length: 6 }).map((_, idx) => (
+        <div className="space-y-3">
+          {Array.from({ length: 5 }).map((_, idx) => (
             <div
               key={idx}
-              className="ledger-frame h-56 animate-pulse bg-[var(--bg-surface)] p-4"
+              className="ledger-frame h-44 animate-pulse bg-[var(--bg-surface)] p-4 flex gap-4"
             >
-              <div className="h-4 w-28 rounded bg-[var(--bg-well)]" />
-              <div className="mt-3 h-5 w-full rounded bg-[var(--bg-well)]" />
-              <div className="mt-2 h-5 w-3/4 rounded bg-[var(--bg-well)]" />
-              <div className="mt-8 h-8 w-36 rounded bg-[var(--bg-well)]" />
+              <div className="h-full w-40 rounded-lg bg-[var(--bg-well)] shrink-0" />
+              <div className="flex-1 space-y-3">
+                <div className="h-4 w-48 rounded bg-[var(--bg-well)]" />
+                <div className="h-6 w-3/4 rounded bg-[var(--bg-well)]" />
+                <div className="h-3 w-full rounded bg-[var(--bg-well)]" />
+              </div>
+              <div className="hidden md:block w-72 rounded-lg bg-[var(--bg-well)] shrink-0" />
             </div>
           ))}
         </div>
@@ -512,6 +636,7 @@ export default function OpportunitiesPage() {
             onClick={() => {
               setMinScore(0);
               setHub("all");
+              setPriorityOnly(false);
               setUnitOnly(false);
               setTier("all");
               setQInput("");
@@ -522,85 +647,173 @@ export default function OpportunitiesPage() {
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+        <div className="space-y-3">
           {deals.map((item, idx) => {
             const hasDiscount =
               item.price_regular !== null &&
               item.effective_price !== null &&
               item.price_regular > item.effective_price + 0.01;
-            const discountPct = hasDiscount
-              ? Math.round(
-                  (((item.price_regular as number) - (item.effective_price as number)) /
-                    (item.price_regular as number)) *
-                    100
-                )
+            const discountUsd = hasDiscount
+              ? (item.price_regular as number) - (item.effective_price as number)
               : 0;
+            const discountPct = hasDiscount
+              ? Math.round((discountUsd / (item.price_regular as number)) * 100)
+              : 0;
+
+            const totalStock = Math.max(0, item.stock_total);
+            const aqpPct = totalStock > 0 ? Math.round((item.stock_arequipa / totalStock) * 100) : 0;
+            const limaPct = totalStock > 0 ? Math.round((item.stock_lima / totalStock) * 100) : 0;
+            const otherPct = Math.max(0, 100 - aqpPct - limaPct);
 
             return (
               <article
                 key={item.id}
-                style={{ animationDelay: `${Math.min(idx, 6) * 28}ms` }}
-                className="animate-ledger-in ledger-frame flex flex-col justify-between overflow-hidden transition-colors hover:border-[var(--border-strong)]"
+                style={{ animationDelay: `${Math.min(idx, 7) * 26}ms` }}
+                className="animate-ledger-in ledger-frame workstation-card overflow-hidden flex flex-col md:flex-row"
               >
-                {/* Top Metadata Strip */}
-                <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-well)]/50 px-3.5 py-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-[var(--ink-primary)]">
+                {/* LEFT COLUMN: Clean Large Product Showcase */}
+                <div className="relative flex md:w-44 lg:w-52 shrink-0 flex-col justify-center border-b md:border-b-0 md:border-r border-[var(--border-subtle)] bg-white p-3.5">
+                  <div className="mb-2 flex items-center justify-between gap-1.5 md:hidden">
+                    <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-well)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-[var(--ink-primary)]">
                       {item.distributor}
                     </span>
-                    {item.brand && (
-                      <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
-                        {item.brand}
-                      </span>
-                    )}
-                    {item.category_name && (
-                      <span className="truncate text-[11px] text-[var(--ink-muted)]">
-                        {item.category_name}
-                      </span>
-                    )}
+                    <ScoreBadge score={item.deal_score} compact />
                   </div>
-                  <ScoreBadge score={item.deal_score} compact />
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedListingId(item.id)}
+                    aria-label={`Ver ficha de ${item.title}`}
+                    className="group flex h-32 md:h-36 w-full items-center justify-center overflow-hidden rounded-md"
+                  >
+                    {item.local_image_url || item.image_url ? (
+                      <img
+                        src={item.local_image_url || item.image_url || ""}
+                        alt={item.title}
+                        loading="lazy"
+                        className="max-h-full max-w-full object-contain transition-transform duration-300 group-hover:scale-[1.04]"
+                      />
+                    ) : (
+                      <Package className="h-10 w-10 text-[var(--ink-muted)] opacity-60" aria-hidden="true" />
+                    )}
+                  </button>
+
+                  <div className="mt-2 hidden md:flex items-center justify-between text-[10px] font-mono text-[var(--ink-muted)]">
+                    <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-well)] px-1.5 py-0.5 font-semibold uppercase text-[var(--ink-primary)]">
+                      {item.distributor}
+                    </span>
+                    <span className="truncate">{item.dist_sku}</span>
+                  </div>
                 </div>
 
-                {/* Split Showcase Body: Prominent Photo Left + Details/Price Right */}
-                <div className="p-3.5 space-y-3">
-                  <div className="flex items-stretch gap-3.5">
+                {/* CENTER COLUMN: Specs, Badges & Visual Proportional Hub Bar */}
+                <div className="min-w-0 flex-1 flex flex-col justify-between gap-3 p-4">
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="hidden md:block">
+                        <ScoreBadge score={item.deal_score} compact />
+                      </div>
+                      {item.is_high_priority && (
+                        <span className="inline-flex items-center gap-1 rounded border border-[var(--emerald-border)] bg-[var(--emerald-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--emerald-signal)]">
+                          <Cpu className="h-3 w-3" aria-hidden="true" />
+                          <span>RAM / GPU Alta Prioridad</span>
+                        </span>
+                      )}
+                      {item.brand && (
+                        <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-well)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                          {item.brand}
+                        </span>
+                      )}
+                      {item.category_name && (
+                        <span className="truncate text-[11px] text-[var(--ink-muted)]">
+                          {item.category_name}
+                        </span>
+                      )}
+                      {item.promo_type && (
+                        <span className="inline-flex items-center gap-1 rounded border border-[var(--amber-border)] bg-[var(--amber-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--amber-signal)]">
+                          <Tag className="h-3 w-3" aria-hidden="true" />
+                          <span>Mín. {item.promo_min_qty}u</span>
+                        </span>
+                      )}
+                    </div>
+
                     <button
                       type="button"
                       onClick={() => setSelectedListingId(item.id)}
-                      aria-label={`Ver ficha de ${item.title}`}
-                      className="flex h-28 w-28 sm:h-32 sm:w-32 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white p-2 hover:border-[var(--border-strong)] transition-colors"
+                      className="block text-left text-[15px] font-bold leading-snug text-[var(--ink-primary)] hover:text-[var(--emerald-signal)] transition-colors"
                     >
-                      {item.local_image_url || item.image_url ? (
-                        <img
-                          src={item.local_image_url || item.image_url || ""}
-                          alt={item.title}
-                          loading="lazy"
-                          className="h-full w-full object-contain"
-                        />
-                      ) : (
-                        <Package className="h-8 w-8 text-[var(--ink-muted)]" aria-hidden="true" />
-                      )}
+                      {item.title}
                     </button>
 
-                    <div className="min-w-0 flex-1 flex flex-col justify-between gap-2">
-                      <div>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedListingId(item.id)}
-                          className="text-left text-[14px] font-semibold leading-snug text-[var(--ink-primary)] hover:text-[var(--emerald-signal)] transition-colors line-clamp-3"
-                        >
-                          {item.title}
-                        </button>
-                        <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-[var(--ink-muted)]">
-                          <span>{item.dist_sku}</span>
-                          {item.part_number && <span>· {item.part_number}</span>}
-                        </div>
-                      </div>
+                    {item.description_small && (
+                      <p className="text-xs text-[var(--ink-secondary)] line-clamp-1">
+                        {item.description_small}
+                      </p>
+                    )}
 
-                      <div className="flex flex-wrap items-baseline justify-between gap-1.5 border-t border-[var(--border-subtle)] pt-2">
-                        <div className="flex items-baseline gap-1.5">
-                          <span className="font-mono text-xl font-bold tabular-nums text-[var(--ink-primary)]">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-[var(--ink-muted)]">
+                      <span>SKU: {item.dist_sku}</span>
+                      {item.part_number && <span>MPN: {item.part_number}</span>}
+                      {item.warranty && <span>Garantía: {item.warranty}</span>}
+                    </div>
+                  </div>
+
+                  {/* Proportional Visual Stock Diagram */}
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-well)]/60 p-2.5 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
+                        <span className="inline-flex items-center gap-1 font-semibold text-[var(--emerald-signal)]">
+                          <span className="h-2 w-2 rounded-full bg-[var(--emerald-signal)]" />
+                          AQP: {item.stock_arequipa} u.
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-semibold text-[var(--cobalt-signal)]">
+                          <span className="h-2 w-2 rounded-full bg-[var(--cobalt-signal)]" />
+                          Lima: {item.stock_lima} u.
+                        </span>
+                        {item.stock_other > 0 && (
+                          <span className="text-[var(--ink-muted)]">
+                            Otras: {item.stock_other} u.
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono font-bold tabular-nums text-[var(--ink-primary)]">
+                        Total: {item.stock_total} u.
+                      </span>
+                    </div>
+
+                    <div className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+                      {aqpPct > 0 && (
+                        <div
+                          style={{ width: `${aqpPct}%` }}
+                          className="bg-[var(--emerald-signal)]"
+                          title={`Arequipa: ${item.stock_arequipa} u.`}
+                        />
+                      )}
+                      {limaPct > 0 && (
+                        <div
+                          style={{ width: `${limaPct}%` }}
+                          className="bg-[var(--cobalt-signal)]"
+                          title={`Lima: ${item.stock_lima} u.`}
+                        />
+                      )}
+                      {otherPct > 0 && (
+                        <div
+                          style={{ width: `${otherPct}%` }}
+                          className="bg-[#9BA39D]"
+                          title={`Otras sedes: ${item.stock_other} u.`}
+                        />
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* RIGHT COLUMN: Price, Net Savings, Sparkline & Actions */}
+                <div className="md:w-72 lg:w-80 shrink-0 border-t md:border-t-0 md:border-l border-[var(--border-subtle)] bg-[var(--bg-well)]/40 p-4 flex flex-col justify-between gap-3">
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-baseline gap-2">
+                          <span className="font-mono text-2xl font-bold tabular-nums text-[var(--ink-primary)]">
                             {item.effective_price !== null
                               ? `$${item.effective_price.toFixed(2)}`
                               : "S/D"}
@@ -611,67 +824,46 @@ export default function OpportunitiesPage() {
                             </span>
                           )}
                         </div>
-
-                        {discountPct > 0 ? (
-                          <span className="inline-flex items-center rounded border border-[var(--emerald-border)] bg-[var(--emerald-soft)] px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums text-[var(--emerald-signal)]">
-                            -{discountPct}%
-                          </span>
-                        ) : item.promo_type ? (
-                          <span className="inline-flex items-center gap-1 rounded border border-[var(--amber-border)] bg-[var(--amber-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--amber-signal)]">
-                            <Tag className="h-3 w-3" aria-hidden="true" />
-                            <span>Mín. {item.promo_min_qty}u</span>
-                          </span>
-                        ) : null}
+                        <div className="font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
+                          {item.fx_rate_pen && item.effective_price !== null
+                            ? `Ref. S/ ${(item.effective_price * item.fx_rate_pen).toFixed(2)} + IGV`
+                            : "USD + IGV mayorista"}
+                        </div>
                       </div>
+
+                      {discountPct > 0 && (
+                        <span className="inline-flex items-center gap-0.5 rounded border border-[var(--emerald-border)] bg-[var(--emerald-soft)] px-2 py-0.5 font-mono text-xs font-bold tabular-nums text-[var(--emerald-signal)]">
+                          <TrendingDown className="h-3 w-3" aria-hidden="true" />
+                          -{discountPct}%
+                        </span>
+                      )}
                     </div>
+
+                    {discountUsd > 0 && (
+                      <div className="rounded border border-[var(--emerald-border)] bg-[var(--emerald-soft)]/70 px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums text-[var(--emerald-signal)]">
+                        Ahorro directo: -${discountUsd.toFixed(2)} USD
+                        {item.fx_rate_pen
+                          ? ` (S/ ${(discountUsd * item.fx_rate_pen).toFixed(2)})`
+                          : ""}
+                      </div>
+                    )}
+
+                    <MiniTrendSparkline
+                      priceTrend={item.price_trend}
+                      stockTrend={item.stock_trend}
+                    />
                   </div>
 
-                  {/* Compact Single-Line Warehouse Strip */}
-                  <div className="grid grid-cols-3 divide-x divide-[var(--border-subtle)] overflow-hidden rounded-md border border-[var(--border-subtle)] text-[11px]">
-                    <div
-                      className={`flex items-center justify-between px-2.5 py-1.5 ${
-                        item.stock_arequipa > 0
-                          ? "bg-[var(--emerald-soft)]/70 text-[var(--emerald-signal)]"
-                          : "bg-[var(--bg-surface)] text-[var(--ink-muted)]"
-                      }`}
+                  {/* Card Actions */}
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedListingId(item.id)}
+                      className="btn-tactile flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-center text-xs font-semibold text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--ink-primary)]"
                     >
-                      <span className="uppercase tracking-wide font-medium">AQP</span>
-                      <span className="font-mono font-semibold tabular-nums">
-                        {item.stock_arequipa}
-                      </span>
-                    </div>
-                    <div
-                      className={`flex items-center justify-between px-2.5 py-1.5 ${
-                        item.stock_lima > 0
-                          ? "bg-[var(--bg-well)]/70 text-[var(--ink-primary)]"
-                          : "bg-[var(--bg-surface)] text-[var(--ink-muted)]"
-                      }`}
-                    >
-                      <span className="uppercase tracking-wide font-medium">Lima</span>
-                      <span className="font-mono font-semibold tabular-nums">
-                        {item.stock_lima}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between bg-[var(--bg-surface)] px-2.5 py-1.5 text-[var(--ink-secondary)]">
-                      <span className="uppercase tracking-wide font-medium">Total</span>
-                      <span className="font-mono font-semibold tabular-nums">
-                        {item.stock_total}
-                      </span>
-                    </div>
-                  </div>
-                </div>
+                      Ver ficha e histórico
+                    </button>
 
-                {/* Hairline Card Footer Actions */}
-                <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-3.5 py-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedListingId(item.id)}
-                    className="btn-tactile font-medium text-[var(--ink-primary)] hover:text-[var(--emerald-signal)]"
-                  >
-                    Ver ficha e histórico
-                  </button>
-
-                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() =>
@@ -686,11 +878,12 @@ export default function OpportunitiesPage() {
                         })
                       }
                       aria-label={`Consultar ${item.dist_sku} en asistente`}
-                      title="Consultar en asistente"
-                      className="btn-tactile rounded border border-[var(--border-subtle)] p-1 text-[var(--ink-muted)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                      title="Consultar en asistente IA"
+                      className="btn-tactile rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 text-[var(--emerald-signal)] hover:bg-[var(--emerald-soft)]"
                     >
-                      <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" />
+                      <MessageSquareText className="h-4 w-4" aria-hidden="true" />
                     </button>
+
                     {item.url && (
                       <a
                         href={item.url}
@@ -698,9 +891,9 @@ export default function OpportunitiesPage() {
                         rel="noreferrer"
                         aria-label={`Abrir ${item.dist_sku} en portal mayorista`}
                         title="Abrir en portal del mayorista"
-                        className="btn-tactile rounded border border-[var(--border-subtle)] p-1 text-[var(--ink-muted)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                        className="btn-tactile rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                       >
-                        <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
                       </a>
                     )}
                   </div>

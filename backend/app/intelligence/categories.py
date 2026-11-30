@@ -2,6 +2,11 @@
 
 import re
 
+HIGH_PRIORITY_CATEGORIES = {
+    "MEMORIAS RAM",
+    "TARJETAS DE VIDEO / DISPOSITIVOS DE VIDEO",
+}
+
 CORE_CATEGORIES = {
     "NOTEBOOKS LAPTOPS PORTATILES",
     "COMPUTADORAS DESKTOP",
@@ -56,10 +61,33 @@ SOFTWARE_CATEGORIES = {
 
 TIER_POINTS = {
     "core": 5,
-    "extended": 3,
+    "extended": 2,
     "software": 1,
     "accessories_other": 0,
 }
+
+HIGH_PRIORITY_POINTS = 10
+
+
+def is_high_priority_hardware(category_name: str | None, title: str | None = None) -> bool:
+    """Return True for high-priority RAM modules and dedicated Graphics/Video Cards."""
+    cat = (category_name or "").strip().upper()
+    if cat in HIGH_PRIORITY_CATEGORIES:
+        return True
+    if any(k in cat for k in ("MEMORIA RAM", "MEMORIAS RAM", "VIDEO CARD", "GRAPHICS CARD", "SYSTEM MEMORY")):
+        return True
+    # Avoid matching complete systems/laptops whose titles mention GPU/RAM specs
+    if cat and cat not in ("REPUESTOS", "COMPONENTES", "OTROS"):
+        return False
+    up_title = (title or "").strip().upper()
+    if not up_title:
+        return False
+    if any(sys_kw in up_title for sys_kw in ("NB ", "NOTEBOOK", "LAPTOP", "AIO ", "ALL IN ONE", "PC ", "DESKTOP")):
+        return False
+    return any(
+        kw in up_title
+        for kw in ("DDR4", "DDR5", "SODIMM", "UDIMM", "MEMORIA RAM", "RTX ", "RX ", "RADEON", "GEFORCE")
+    )
 
 # Deltron splits sub-lines ("LENOVO - IDEA", "HP COMERCIAL"), while Ingram uses canonical vendor names.
 _BRAND_PREFIXES = (

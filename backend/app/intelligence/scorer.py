@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import statistics
 
-from app.intelligence.categories import TIER_POINTS
+from app.intelligence.categories import HIGH_PRIORITY_POINTS, TIER_POINTS
 
 
 @dataclass
@@ -53,6 +53,7 @@ def compute_deal_score(
     category_tier: str,
     history: HistoricalStats,
     competitor_price: float | None = None,
+    is_high_priority: bool = False,
 ) -> tuple[int, dict]:
     """Calculate transparent 0-100 Deal Score + component breakdown."""
     if not effective_price or effective_price <= 0:
@@ -60,7 +61,7 @@ def compute_deal_score(
 
     total_stock = stock_arequipa + stock_lima + stock_other
 
-    # 1. Discount & Historical Drop (0 - 45 pts)
+    # 1. Discount & Historical Drop (0 - 40 pts)
     promo_drop_pct = 0.0
     if (
         price_regular
@@ -81,14 +82,14 @@ def compute_deal_score(
     elif promo_type == "BUNDLE_COMBO":
         best_drop_pct *= 0.35
 
-    discount_pts = min(25.0, best_drop_pct * 0.9)
-    low_bonus = 10.0 if (history.sample_count >= 3 and history.min_90d and effective_price < history.min_90d) else 0.0
+    discount_pts = min(22.0, best_drop_pct * 0.85)
+    low_bonus = 8.0 if (history.sample_count >= 3 and history.min_90d and effective_price < history.min_90d) else 0.0
     magnitude_bonus = 0.0
     if best_drop_pct >= 25:
         magnitude_bonus = 10.0
     elif best_drop_pct >= 12:
         magnitude_bonus = ((best_drop_pct - 12.0) / 13.0) * 10.0
-    factor_discount = round(min(45.0, discount_pts + low_bonus + magnitude_bonus), 1)
+    factor_discount = round(min(40.0, discount_pts + low_bonus + magnitude_bonus), 1)
 
     # 2. Cross-Distributor Arbitrage vs Competitor MPN (0 - 20 pts)
     arbitrage_pct = 0.0
@@ -126,8 +127,8 @@ def compute_deal_score(
         factor_logistics = 0.0
         logistics_hub = "Sin stock"
 
-    # 5. Category Tier (0 - 5 pts)
-    factor_category = float(TIER_POINTS.get(category_tier, 0))
+    # 5. Category Tier (0 - 10 pts; RAM & GPUs earn top 10/10 high priority)
+    factor_category = float(HIGH_PRIORITY_POINTS if is_high_priority else TIER_POINTS.get(category_tier, 0))
 
     raw_total = factor_discount + factor_arbitrage + factor_promo + factor_logistics + factor_category
     # Out-of-stock listings cannot surface as actionable high-score deals
@@ -141,6 +142,7 @@ def compute_deal_score(
         "promo_pts": factor_promo,
         "logistics_pts": factor_logistics,
         "category_pts": factor_category,
+        "high_priority": bool(is_high_priority),
         "promo_drop_pct": round(promo_drop_pct, 1),
         "hist_drop_pct": round(hist_drop_pct, 1),
         "arbitrage_pct": round(arbitrage_pct, 1),

@@ -8,6 +8,7 @@ export interface ScoreBreakdown {
   hist_drop_pct?: number;
   arbitrage_pct?: number;
   logistics_hub?: string;
+  high_priority?: boolean;
 }
 
 export interface CompetitorOffer {
@@ -30,6 +31,7 @@ export interface DealItem {
   category_name: string | null;
   subcategory_name: string | null;
   category_tier: "core" | "extended" | "software" | "accessories_other";
+  is_high_priority?: boolean;
   condition_name: string | null;
   warranty: string | null;
   url: string | null;
@@ -53,6 +55,9 @@ export interface DealItem {
   score_breakdown: ScoreBreakdown;
   synced_at: string | null;
   competitor: CompetitorOffer | null;
+  price_trend?: number[];
+  stock_trend?: number[];
+  aqp_trend?: number[];
 }
 
 export interface DashboardStats {
@@ -62,6 +67,7 @@ export interface DashboardStats {
   lima_in_stock: number;
   unit_deals: number;
   high_score_deals: number;
+  high_priority_in_stock?: number;
   cross_matched_products: number;
   categories: Array<{ name: string; count: number }>;
 }
@@ -74,7 +80,28 @@ export interface HistoryPoint {
   stock_total: number;
   stock_arequipa: number;
   stock_lima: number;
+  stock_other?: number;
   deal_score: number;
+}
+
+export interface StockSummary {
+  points_count: number;
+  current_total: number;
+  current_arequipa: number;
+  current_lima: number;
+  min_total: number;
+  max_total: number;
+  delta_total_vs_prev: number | null;
+  delta_aqp_vs_prev: number | null;
+  delta_lima_vs_prev: number | null;
+}
+
+export interface PriceSummary {
+  points_count: number;
+  min_effective: number | null;
+  max_effective: number | null;
+  avg_effective: number | null;
+  drop_vs_first_pct: number | null;
 }
 
 export interface SyncStatusResponse {
@@ -95,6 +122,8 @@ export interface SyncStatusResponse {
       has_local_cache: boolean;
       local_cache_updated_at: string | null;
       scheduler_enabled: boolean;
+      scheduled_hours_lima?: number[];
+      last_scheduled_slot_at?: string | null;
       next_scheduled_sync_at: string | null;
       server_time: string;
     };
@@ -219,9 +248,13 @@ export const api = {
     return apiFetch<{ total: number; items: DealItem[] }>(`/api/catalog?${sp.toString()}`);
   },
   getListingDetail: (id: number) =>
-    apiFetch<{ item: DealItem; history: HistoryPoint[]; cross_distributor_matches: DealItem[] }>(
-      `/api/catalog/${id}`
-    ),
+    apiFetch<{
+      item: DealItem;
+      history: HistoryPoint[];
+      stock_summary?: StockSummary;
+      price_summary?: PriceSummary;
+      cross_distributor_matches: DealItem[];
+    }>(`/api/catalog/${id}`),
   getSyncStatus: () => apiFetch<SyncStatusResponse>("/api/sync/status"),
   triggerDeltronSync: (useCache = false) =>
     apiFetch<{ items_fetched: number; top_score: number; alerts_created: number }>(

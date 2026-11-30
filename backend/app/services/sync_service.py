@@ -7,7 +7,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from app.connectors.base import NormalizedItem
-from app.connectors.deltron import DeltronClient
+from app.connectors.deltron import DeltronClient, last_scheduled_lima_slot
 from app.connectors.ingram import IngramClient
 from app.db.models import (
     AlertRule,
@@ -20,7 +20,12 @@ from app.db.models import (
     SyncRun,
 )
 from app.intelligence.analyst import analyze_top_deals_with_llm
-from app.intelligence.categories import classify_category_tier, normalize_brand, normalize_mpn
+from app.intelligence.categories import (
+    classify_category_tier,
+    is_high_priority_hardware,
+    normalize_brand,
+    normalize_mpn,
+)
 from app.intelligence.promo_classifier import (
     PromoVerdict,
     classify_promo_rules,
@@ -290,6 +295,7 @@ def ingest_items(
             category_tier=cat_tier,
             history=hist_stats,
             competitor_price=competitor_price,
+            is_high_priority=is_high_priority_hardware(item.category_name, item.title),
         )
 
         total_stock = item.stock_arequipa + item.stock_lima + item.stock_other
@@ -520,3 +526,61 @@ def sync_ingram(db: Session, *, trigger_type: str = "manual") -> dict:
         endpoint="/resellers/v6/catalog+priceandavailability",
         items=items,
     )
+
+
+def should_run_catchup_sync(
+    db: Session,
+    *,
+    distributor_code: str,
+    now_utc: datetime | None = None,
+) -> bool:
+    """Return True if no completed live sync happened since the latest 08:00 or 20:00 Lima slot."""
+    now = now_utc or datetime.now(timezone.utc)
+    last_slot = last_scheduled_lima_slot(now)
+
+    stmt = (
+        select(SyncRun.id)
+        .where(
+            SyncRun.distributor_code == distributor_code,
+            SyncRun.trigger_type.in_(("cron", "manual")),
+            SyncRun.status == "completed",
+            SyncRun.started_at >= last_slot,
+        )
+        .limit(1)
+    )
+    if distributor_code == "deltron":
+        stmt = stmt.where(SyncRun.endpoint == "/api/catalogo")
+
+    return db.scalar(stmt) is None
+
+
+def run_catchup_sync_if_missed(db: Session) -> dict:
+    """Run missed 08:00/20:00 syncs on irregular local startup without exceeding quota."""
+    outcome: dict[str, str] = {}
+    now = datetime.now(timezone.utc)
+
+    deltron = DeltronClient()
+    if deltron.is_configured() and should_run_catchup_sync(db, distributor_code="deltron", now_utc=now):
+        quota = deltron.get_quota_status(db)
+        if quota["can_sync_catalog"]:
+            try:
+                res = sync_deltron(db, trigger_type="cron")
+                outcome["deltron"] = f"catchup_ok:{res['items_fetched']}"
+            except Exception as exc:
+                outcome["deltron"] = f"catchup_error:{exc}"
+        else:
+            outcome["deltron"] = "quota_limit_skipped"
+    else:
+        outcome["deltron"] = "up_to_date"
+
+    ingram = IngramClient()
+    if ingram.is_configured() and should_run_catchup_sync(db, distributor_code="ingram", now_utc=now):
+        try:
+            res = sync_ingram(db, trigger_type="cron")
+            outcome["ingram"] = f"catchup_ok:{res['items_fetched']}"
+        except Exception as exc:
+            outcome["ingram"] = f"catchup_error:{exc}"
+    else:
+        outcome["ingram"] = "skipped_or_up_to_date"
+
+    return outcome

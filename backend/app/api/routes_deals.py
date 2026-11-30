@@ -1,11 +1,12 @@
 """Endpoints for ranked deal opportunities, score breakdown, and summary stats."""
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import desc, func, select
+from sqlalchemy import asc, desc, func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Distributor, DistributorListing, MasterProduct, ProductImage
+from app.db.models import Distributor, DistributorListing, MasterProduct, PriceSnapshot, ProductImage
 from app.db.session import get_db
+from app.intelligence.categories import HIGH_PRIORITY_CATEGORIES, is_high_priority_hardware
 from app.services.image_pipeline import is_placeholder_image_url
 
 router = APIRouter(prefix="/api/deals", tags=["deals"])
@@ -18,11 +19,44 @@ def load_cached_images_map(db: Session, listing_ids: list[int]) -> dict[int, Pro
     return {img.listing_id: img for img in imgs}
 
 
+def load_sparklines_map(db: Session, listing_ids: list[int], max_points: int = 12) -> dict[int, dict]:
+    """Batch-load recent price & stock trace arrays per listing for compact UI sparklines."""
+    if not listing_ids:
+        return {}
+    rows = db.execute(
+        select(
+            PriceSnapshot.listing_id,
+            PriceSnapshot.effective_price,
+            PriceSnapshot.stock_total,
+            PriceSnapshot.stock_arequipa,
+        )
+        .where(PriceSnapshot.listing_id.in_(listing_ids))
+        .order_by(asc(PriceSnapshot.captured_at))
+    ).all()
+
+    grouped: dict[int, dict[str, list]] = {}
+    for lid, eff, stock_tot, stock_aqp in rows:
+        bucket = grouped.setdefault(
+            lid, {"price_trend": [], "stock_trend": [], "aqp_trend": []}
+        )
+        if eff is not None:
+            bucket["price_trend"].append(round(float(eff), 2))
+        bucket["stock_trend"].append(int(stock_tot or 0))
+        bucket["aqp_trend"].append(int(stock_aqp or 0))
+
+    for bucket in grouped.values():
+        bucket["price_trend"] = bucket["price_trend"][-max_points:]
+        bucket["stock_trend"] = bucket["stock_trend"][-max_points:]
+        bucket["aqp_trend"] = bucket["aqp_trend"][-max_points:]
+    return grouped
+
+
 def _serialize_listing(
     listing: DistributorListing,
     dist_code: str,
     competitor: dict | None = None,
     cached_img: ProductImage | None = None,
+    sparklines: dict | None = None,
 ) -> dict:
     local_image_url = (
         f"/api/images/file/{cached_img.local_filename}"
@@ -30,6 +64,9 @@ def _serialize_listing(
         else None
     )
     cleaned_image_url = None if is_placeholder_image_url(listing.image_url) else listing.image_url
+    high_prio = bool((listing.latest_score_breakdown or {}).get("high_priority")) or is_high_priority_hardware(
+        listing.category_name, listing.title
+    )
     return {
         "id": listing.id,
         "distributor": dist_code,
@@ -42,6 +79,7 @@ def _serialize_listing(
         "category_name": listing.category_name,
         "subcategory_name": listing.subcategory_name,
         "category_tier": listing.category_tier,
+        "is_high_priority": high_prio,
         "condition_name": listing.condition_name,
         "warranty": listing.warranty,
         "url": listing.url,
@@ -65,6 +103,9 @@ def _serialize_listing(
         "score_breakdown": listing.latest_score_breakdown or {},
         "synced_at": listing.latest_synced_at.isoformat() if listing.latest_synced_at else None,
         "competitor": competitor,
+        "price_trend": (sparklines or {}).get("price_trend", []),
+        "stock_trend": (sparklines or {}).get("stock_trend", []),
+        "aqp_trend": (sparklines or {}).get("aqp_trend", []),
     }
 
 
@@ -73,6 +114,7 @@ def list_deals(
     min_score: int = Query(default=20, ge=0, le=100),
     hub: str = Query(default="all", pattern="^(all|arequipa|lima|arequipa_lima)$"),
     unit_only: bool = Query(default=False),
+    priority_only: bool = Query(default=False),
     in_stock_only: bool = Query(default=True),
     tier: str = Query(default="all", pattern="^(all|core|extended|software|accessories_other)$"),
     category: str | None = Query(default=None),
@@ -99,6 +141,8 @@ def list_deals(
         stmt = stmt.where(
             DistributorListing.latest_promo_type.in_(("UNIT_DISCOUNT", "GIFT_INCLUDED", "NO_PROMO"))
         )
+    if priority_only:
+        stmt = stmt.where(DistributorListing.category_name.in_(HIGH_PRIORITY_CATEGORIES))
     if tier != "all":
         stmt = stmt.where(DistributorListing.category_tier == tier)
     if category:
@@ -139,7 +183,9 @@ def list_deals(
                     }
                 )
 
-    img_map = load_cached_images_map(db, [l.id for l, _ in rows])
+    listing_ids = [l.id for l, _ in rows]
+    img_map = load_cached_images_map(db, listing_ids)
+    spark_map = load_sparklines_map(db, listing_ids)
     items = []
     for listing, dcode in rows:
         competitor = None
@@ -147,7 +193,15 @@ def list_deals(
             others = [p for p in comp_map.get(listing.master_product_id, []) if p["listing_id"] != listing.id]
             if others:
                 competitor = min(others, key=lambda p: p["effective_price"] or 999999)
-        items.append(_serialize_listing(listing, dcode, competitor, img_map.get(listing.id)))
+        items.append(
+            _serialize_listing(
+                listing,
+                dcode,
+                competitor,
+                img_map.get(listing.id),
+                spark_map.get(listing.id),
+            )
+        )
 
     return {"total": total, "items": items}
 
@@ -173,6 +227,15 @@ def dashboard_stats(db: Session = Depends(get_db)) -> dict:
             select(func.count(DistributorListing.id)).where(
                 DistributorListing.latest_stock_total > 0,
                 DistributorListing.latest_deal_score >= 60,
+            )
+        )
+        or 0
+    )
+    high_priority_in_stock = (
+        db.scalar(
+            select(func.count(DistributorListing.id)).where(
+                DistributorListing.latest_stock_total > 0,
+                DistributorListing.category_name.in_(HIGH_PRIORITY_CATEGORIES),
             )
         )
         or 0
@@ -205,6 +268,7 @@ def dashboard_stats(db: Session = Depends(get_db)) -> dict:
         "lima_in_stock": lima_stock,
         "unit_deals": unit_deals,
         "high_score_deals": high_score_deals,
+        "high_priority_in_stock": high_priority_in_stock,
         "cross_matched_products": matched_products,
         "categories": categories,
     }

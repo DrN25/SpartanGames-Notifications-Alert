@@ -1,6 +1,8 @@
 """FastAPI application entrypoint with DB initialization and daily scheduled syncs."""
 
 from contextlib import asynccontextmanager
+import threading
+import time
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from fastapi import FastAPI
@@ -14,7 +16,12 @@ from app.api.routes_images import router as images_router
 from app.api.routes_sync import router as sync_router
 from app.config import get_settings
 from app.db.session import SessionLocal, init_db
-from app.services.sync_service import ensure_seed_data, sync_deltron, sync_ingram
+from app.services.sync_service import (
+    ensure_seed_data,
+    run_catchup_sync_if_missed,
+    sync_deltron,
+    sync_ingram,
+)
 
 scheduler = BackgroundScheduler(timezone="America/Lima")
 
@@ -32,6 +39,17 @@ def _scheduled_daily_sync() -> None:
             print(f"[cron] Ingram sync skipped/failed: {exc}")
 
 
+def _startup_catchup_worker() -> None:
+    """Wait briefly after startup so HTTP server binds immediately, then catch up missed 8am/8pm sync."""
+    time.sleep(2.5)
+    with SessionLocal() as db:
+        try:
+            res = run_catchup_sync_if_missed(db)
+            print(f"[catchup] Startup sync check: {res}")
+        except Exception as exc:
+            print(f"[catchup] Failed: {exc}")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
@@ -40,9 +58,10 @@ async def lifespan(_app: FastAPI):
 
     settings = get_settings()
     if settings.enable_scheduler:
-        # 08:00 AM and 04:00 PM Lima/Arequipa time (uses 2 of 8 daily Deltron catalog calls)
-        scheduler.add_job(_scheduled_daily_sync, CronTrigger(hour="8,16", minute=0), id="daily_catalog_sync", replace_existing=True)
+        # 08:00 AM and 08:00 PM Lima/Arequipa time (uses 2 of 8 daily Deltron catalog calls)
+        scheduler.add_job(_scheduled_daily_sync, CronTrigger(hour="8,20", minute=0), id="daily_catalog_sync", replace_existing=True)
         scheduler.start()
+        threading.Thread(target=_startup_catchup_worker, daemon=True, name="argos-catchup-sync").start()
     try:
         yield
     finally:

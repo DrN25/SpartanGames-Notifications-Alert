@@ -137,6 +137,58 @@ body {
   animation: ledgerFadeIn var(--dur-enter) var(--ease-enter) both;
 }
 
+/* Stitch V3: Highlighted Emerald KPI Cell for primary Arequipa hub metric */
+.kpi-cell-emerald {
+  background-color: var(--emerald-signal);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+/* Stitch V3: Workstation horizontal comparison card hover */
+.workstation-card {
+  transition:
+    border-color 160ms var(--ease-enter),
+    box-shadow 180ms var(--ease-enter),
+    transform 180ms var(--ease-enter);
+}
+
+.workstation-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 10px 24px -14px rgba(20, 24, 21, 0.14), 0 2px 6px -1px rgba(20, 24, 21, 0.05);
+}
+
+/* Stitch Modal V1: Smooth animated tab reveal */
+@keyframes tabPanelIn {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-tab-in {
+  animation: tabPanelIn 220ms var(--ease-enter) both;
+}
+
+/* Live availability dot pulse */
+@keyframes liveBeacon {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+.animate-live-dot {
+  animation: liveBeacon 2.2s ease-in-out infinite;
+}
+
 /* Drawer & Modal mounted transition primitives */
 .overlay-backdrop {
   transition:

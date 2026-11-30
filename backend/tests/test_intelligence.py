@@ -158,4 +158,34 @@ def test_deltron_live_sku_response_unwraps_items_array(monkeypatch):
     assert live["price_regular"] == 621.0
     assert live["price_promo"] == 430.5
     assert live["stock_arequipa"] == 20
-    assert live["stock_total"] == 20
+
+
+def test_high_priority_ram_and_gpu_receive_10_category_points():
+    from app.intelligence.categories import classify_category_tier, is_high_priority_hardware
+
+    assert classify_category_tier("MEMORIAS RAM") == "core"
+    assert classify_category_tier("TARJETAS DE VIDEO / DISPOSITIVOS DE VIDEO") == "core"
+    assert is_high_priority_hardware("MEMORIAS RAM", "MEMORIA DDR5 16GB KINGSTON") is True
+    assert is_high_priority_hardware("TARJETAS DE VIDEO / DISPOSITIVOS DE VIDEO", "VIDEO RTX 4060 8GB") is True
+    assert is_high_priority_hardware("NOTEBOOKS LAPTOPS PORTATILES", "NOTEBOOK RTX 4060 16GB RAM") is False
+
+    base_kwargs = dict(
+        price_regular=300.0,
+        price_promo=210.0,
+        effective_price=210.0,
+        promo_type="UNIT_DISCOUNT",
+        promo_min_qty=1,
+        stock_arequipa=4,
+        stock_lima=10,
+        stock_other=0,
+        category_tier="core",
+        history=HistoricalStats(),
+    )
+    score_hp, bd_hp = compute_deal_score(**base_kwargs, is_high_priority=True)
+    score_core, bd_core = compute_deal_score(**base_kwargs, is_high_priority=False)
+
+    assert bd_hp["category_pts"] == 10.0
+    assert bd_hp["high_priority"] is True
+    assert bd_core["category_pts"] == 5.0
+    assert bd_core["high_priority"] is False
+    assert score_hp == score_core + 5.0

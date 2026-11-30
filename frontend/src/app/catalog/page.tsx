@@ -7,6 +7,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Cpu,
   Package,
   Search,
 } from "lucide-react";
@@ -28,6 +29,7 @@ export default function CatalogPage() {
   const [distributor, setDistributor] = useState("all");
   const [tier, setTier] = useState("all");
   const [category, setCategory] = useState("");
+  const [priorityOnly, setPriorityOnly] = useState(false);
   const [inStockOnly, setInStockOnly] = useState(false);
   const [offset, setOffset] = useState(0);
 
@@ -57,6 +59,7 @@ export default function CatalogPage() {
         distributor,
         tier,
         category,
+        priority_only: priorityOnly,
         in_stock_only: inStockOnly,
         limit: PAGE_SIZE,
         offset,
@@ -70,7 +73,7 @@ export default function CatalogPage() {
     } finally {
       setLoading(false);
     }
-  }, [qDebounced, distributor, tier, category, inStockOnly, offset]);
+  }, [qDebounced, distributor, tier, category, priorityOnly, inStockOnly, offset]);
 
   useEffect(() => {
     void loadCatalog();
@@ -171,25 +174,45 @@ export default function CatalogPage() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={inStockOnly}
-            onClick={() => {
-              setInStockOnly((prev) => !prev);
-              setOffset(0);
-            }}
-            className={`btn-tactile inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${
-              inStockOnly
-                ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-white"
-                : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-secondary)]"
-            }`}
-          >
-            {inStockOnly && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
-            <span>Solo productos con stock disponible</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={priorityOnly}
+              onClick={() => {
+                setPriorityOnly((prev) => !prev);
+                setOffset(0);
+              }}
+              className={`btn-tactile inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${
+                priorityOnly
+                  ? "border-[var(--emerald-border)] bg-[var(--emerald-signal)] text-white"
+                  : "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald-signal)]"
+              }`}
+            >
+              <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>RAM y Gráficas (Alta Prioridad)</span>
+            </button>
 
-          {(qInput || category || distributor !== "all" || tier !== "all" || inStockOnly) && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={inStockOnly}
+              onClick={() => {
+                setInStockOnly((prev) => !prev);
+                setOffset(0);
+              }}
+              className={`btn-tactile inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${
+                inStockOnly
+                  ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-white"
+                  : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-secondary)]"
+              }`}
+            >
+              {inStockOnly && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
+              <span>Solo productos con stock disponible</span>
+            </button>
+          </div>
+
+          {(qInput || category || distributor !== "all" || tier !== "all" || priorityOnly || inStockOnly) && (
             <button
               type="button"
               onClick={() => {
@@ -197,6 +220,7 @@ export default function CatalogPage() {
                 setCategory("");
                 setDistributor("all");
                 setTier("all");
+                setPriorityOnly(false);
                 setInStockOnly(false);
                 setOffset(0);
               }}
@@ -291,6 +315,11 @@ export default function CatalogPage() {
                             {item.brand && (
                               <span className="font-medium text-[var(--ink-secondary)]">
                                 {item.brand}
+                              </span>
+                            )}
+                            {item.is_high_priority && (
+                              <span className="rounded border border-[var(--emerald-border)] bg-[var(--emerald-soft)] px-1.5 py-0.2 font-semibold text-[var(--emerald-signal)]">
+                                RAM/GPU
                               </span>
                             )}
                             {item.category_name && <span>{item.category_name}</span>}

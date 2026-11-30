@@ -121,3 +121,138 @@ def test_ingest_cross_matches_deltron_ingram_and_creates_alerts():
     assert quota["next_24h_reset_at"] is not None
     assert quota["next_scheduled_sync_at"] is not None
     assert quota["last_analysis_at"] is not None
+    assert quota["scheduled_hours_lima"] == [8, 20]
+
+
+def test_priority_only_filter_stock_traceability_and_catchup_schedule():
+    from datetime import datetime, timezone
+    from app.connectors.deltron import last_scheduled_lima_slot
+    from app.db.models import SyncRun
+    from app.services.sync_service import should_run_catchup_sync
+
+    client, TestingSession = _make_test_client()
+    with TestingSession() as db:
+        ingest_items(
+            db,
+            distributor_code="deltron",
+            trigger_type="manual",
+            endpoint="/api/catalogo",
+            items=[
+                NormalizedItem(
+                    distributor_code="deltron",
+                    dist_sku="RAMKST16DDR5",
+                    part_number="KF556C40BB-16",
+                    brand_raw="KINGSTON",
+                    title="Memoria RAM Fury Beast 16GB DDR5",
+                    category_name="MEMORIAS RAM",
+                    price_regular=95.0,
+                    price_promo=68.0,
+                    promo_text="Super Promo RAM DDR5",
+                    stock_arequipa=5,
+                    stock_lima=12,
+                    stock_other=2,
+                ),
+                NormalizedItem(
+                    distributor_code="deltron",
+                    dist_sku="SSDKST1TB",
+                    part_number="SNV3S/1000G",
+                    brand_raw="KINGSTON",
+                    title="SSD NV3 1TB",
+                    category_name="UNIDADES DE DISCO SOLIDO (SSD)",
+                    price_regular=120.0,
+                    price_promo=88.0,
+                    promo_text="Promo SSD",
+                    stock_arequipa=4,
+                    stock_lima=10,
+                ),
+            ],
+            allow_llm_classification=False,
+        )
+        # Second snapshot to verify multi-point stock_summary & price_summary deltas
+        ingest_items(
+            db,
+            distributor_code="deltron",
+            trigger_type="scheduled",
+            endpoint="/api/catalogo",
+            items=[
+                NormalizedItem(
+                    distributor_code="deltron",
+                    dist_sku="RAMKST16DDR5",
+                    part_number="KF556C40BB-16",
+                    brand_raw="KINGSTON",
+                    title="Memoria RAM Fury Beast 16GB DDR5",
+                    category_name="MEMORIAS RAM",
+                    price_regular=95.0,
+                    price_promo=64.0,
+                    promo_text="Super Promo RAM DDR5",
+                    stock_arequipa=3,
+                    stock_lima=10,
+                    stock_other=1,
+                ),
+            ],
+            allow_llm_classification=False,
+        )
+
+    hp_resp = client.get("/api/deals?min_score=0&priority_only=true")
+    assert hp_resp.status_code == 200
+    hp_data = hp_resp.json()
+    assert hp_data["total"] == 1
+    ram_deal = hp_data["items"][0]
+    assert ram_deal["dist_sku"] == "RAMKST16DDR5"
+    assert ram_deal["is_high_priority"] is True
+    assert ram_deal["score_breakdown"]["category_pts"] == 10.0
+    assert len(ram_deal["price_trend"]) == 2
+    assert len(ram_deal["stock_trend"]) == 2
+    assert ram_deal["stock_trend"] == [19, 14]
+
+    stats_resp = client.get("/api/deals/stats")
+    assert stats_resp.status_code == 200
+    assert stats_resp.json()["high_priority_in_stock"] == 1
+
+    detail_resp = client.get(f"/api/catalog/{ram_deal['id']}")
+    assert detail_resp.status_code == 200
+    detail = detail_resp.json()
+    assert detail["stock_summary"]["points_count"] == 2
+    assert detail["stock_summary"]["current_total"] == 14
+    assert detail["stock_summary"]["min_total"] == 14
+    assert detail["stock_summary"]["max_total"] == 19
+    assert detail["stock_summary"]["delta_total_vs_prev"] == -5
+    assert detail["stock_summary"]["delta_aqp_vs_prev"] == -2
+    assert detail["price_summary"]["min_effective"] == 64.0
+    assert detail["history"][0]["stock_other"] == 2
+    assert detail["history"][1]["stock_other"] == 1
+
+    # Verify catch-up logic around 08:00 AM and 08:00 PM Lima (UTC-5)
+    # 10:30 Lima = 15:30 UTC -> last slot is 08:00 Lima = 13:00 UTC
+    now_1030_lima = datetime(2026, 11, 30, 15, 30, tzinfo=timezone.utc)
+    slot = last_scheduled_lima_slot(now_1030_lima)
+    assert slot == datetime(2026, 11, 30, 13, 0, tzinfo=timezone.utc)
+
+    # Empty catch-up check on a fresh DB where last run was yesterday before 08:00 Lima slot
+    _, Session2 = _make_test_client()
+    with Session2() as db2:
+        db2.add(
+            SyncRun(
+                distributor_code="deltron",
+                trigger_type="cron",
+                status="completed",
+                endpoint="/api/catalogo",
+                started_at=datetime(2026, 11, 30, 1, 0, tzinfo=timezone.utc),  # 20:00 Lima Nov 29
+                finished_at=datetime(2026, 11, 30, 1, 1, tzinfo=timezone.utc),
+            )
+        )
+        db2.commit()
+        assert should_run_catchup_sync(db2, distributor_code="deltron", now_utc=now_1030_lima) is True
+
+        db2.add(
+            SyncRun(
+                distributor_code="deltron",
+                trigger_type="cron",
+                status="completed",
+                endpoint="/api/catalogo",
+                started_at=datetime(2026, 11, 30, 13, 5, tzinfo=timezone.utc),  # 08:05 Lima Nov 30
+                finished_at=datetime(2026, 11, 30, 13, 6, tzinfo=timezone.utc),
+            )
+        )
+        db2.commit()
+        assert should_run_catchup_sync(db2, distributor_code="deltron", now_utc=now_1030_lima) is False

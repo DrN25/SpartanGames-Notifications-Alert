@@ -1,13 +1,14 @@
 "use client";
 
 import React from "react";
-import { HistoryPoint } from "@/lib/api";
+import { HistoryPoint, PriceSummary } from "@/lib/api";
 
 interface PriceHistoryChartProps {
   history: HistoryPoint[];
+  summary?: PriceSummary;
 }
 
-export function PriceHistoryChart({ history }: PriceHistoryChartProps) {
+export function PriceHistoryChart({ history, summary }: PriceHistoryChartProps) {
   const valid = history.filter((p) => p.effective_price !== null);
 
   if (valid.length === 0) {
@@ -111,11 +112,38 @@ export function PriceHistoryChart({ history }: PriceHistoryChartProps) {
   ).toFixed(1)} L ${toX(0).toFixed(1)} ${(padTop + innerH).toFixed(1)} Z`;
 
   const yTicks = [yMax, (yMax + yMin) / 2, yMin];
+  const spanHours =
+    (Date.parse(valid[valid.length - 1].captured_at) - Date.parse(valid[0].captured_at)) / 3600000;
+  const showTime = spanHours < 72;
 
   return (
-    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-      <div className="mb-2 flex items-center justify-between text-xs text-[var(--ink-muted)]">
-        <span>Evolución de precio efectivo (USD)</span>
+    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
+      {summary && (
+        <div className="grid grid-cols-3 gap-2">
+          <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)] px-2.5 py-1.5">
+            <div className="text-[10px] text-[var(--ink-muted)]">Mínimo hist.</div>
+            <div className="font-mono text-xs font-bold tabular-nums text-[var(--emerald-signal)]">
+              {summary.min_effective !== null ? `$${summary.min_effective.toFixed(2)}` : "—"}
+            </div>
+          </div>
+          <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)] px-2.5 py-1.5">
+            <div className="text-[10px] text-[var(--ink-muted)]">Promedio</div>
+            <div className="font-mono text-xs font-semibold tabular-nums text-[var(--ink-primary)]">
+              {summary.avg_effective !== null ? `$${summary.avg_effective.toFixed(2)}` : "—"}
+            </div>
+          </div>
+          <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)] px-2.5 py-1.5">
+            <div className="text-[10px] text-[var(--ink-muted)]">Máximo hist.</div>
+            <div className="font-mono text-xs font-semibold tabular-nums text-[var(--ink-primary)]">
+              {summary.max_effective !== null ? `$${summary.max_effective.toFixed(2)}` : "—"}
+            </div>
+          </div>
+        </div>
+      )}
+      <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
+        <span className="font-medium text-[var(--ink-secondary)]">
+          Evolución de precio efectivo ({valid.length} capturas)
+        </span>
         <div className="flex items-center gap-4 text-[11px]">
           <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
             <span className="inline-block h-2 w-2 rounded-full bg-[var(--emerald-signal)]" />
@@ -192,11 +220,19 @@ export function PriceHistoryChart({ history }: PriceHistoryChartProps) {
           const cx = toX(i);
           const cy = toY(p.effective_price as number);
           const showLabel =
-            i === 0 || i === valid.length - 1 || i === Math.floor(valid.length / 2);
-          const dStr = new Date(p.captured_at).toLocaleDateString("es-PE", {
-            day: "2-digit",
-            month: "short",
-          });
+            i === 0 || i === valid.length - 1 || (valid.length >= 5 && i === Math.floor(valid.length / 2));
+          const dStr = showTime
+            ? new Date(p.captured_at).toLocaleString("es-PE", {
+                day: "2-digit",
+                month: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              })
+            : new Date(p.captured_at).toLocaleDateString("es-PE", {
+                day: "2-digit",
+                month: "short",
+              });
           return (
             <g key={i}>
               <circle

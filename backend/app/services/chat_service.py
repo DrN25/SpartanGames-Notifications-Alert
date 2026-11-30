@@ -131,7 +131,7 @@ def _build_local_fallback_reply(
             f"Estado real de cuota en Deltron `/api/catalogo`:\n"
             f"- Ventana de 4 horas: **{q['used_4h']}/{q['limit_4h']}** usadas ({q['remaining_4h']} disponibles).\n"
             f"- Límite diario (24 horas): **{q['used_24h']}/{q['limit_24h']}** usadas ({q['remaining_24h']} disponibles).\n"
-            f"- Sincronización automática configurada a las `08:00` y `16:00` (Lima)."
+            f"- Sincronización automática configurada a las `08:00` y `20:00` (Lima) con recuperación al iniciar si se perdió una ventana."
         )
         return reply, used_tools, []
 

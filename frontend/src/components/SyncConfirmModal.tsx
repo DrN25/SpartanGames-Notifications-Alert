@@ -214,9 +214,12 @@ export function SyncConfirmModal({
               Deltron limita su endpoint completo <code className="font-mono text-[11px] text-[var(--ink-primary)]">/api/catalogo</code> a{" "}
               <strong className="text-[var(--ink-primary)]">4 descargas cada 4 horas</strong> y{" "}
               <strong className="text-[var(--ink-primary)]">8 descargas cada 24 horas</strong> (incluyendo las{" "}
-              {quota?.scheduler_enabled ? "2 corridas automáticas de 08:00 y 16:00" : "corridas programadas"}).
-              Cada sincronización descarga más de 3,300 productos, guarda un nuevo punto de precio histórico, recalcula todos los{" "}
-              <strong className="text-[var(--ink-primary)]">Deal Scores (0–100)</strong> y evalúa alertas para WhatsApp y la bandeja web.
+              {quota?.scheduler_enabled
+                ? "2 corridas automáticas de 08:00 y 20:00"
+                : "corridas programadas"}{" "}
+              con puesta al día automática si prendes el equipo después de esa hora).
+              Cada sincronización descarga más de 3,300 productos, guarda un nuevo punto histórico de precio y stock, recalcula todos los{" "}
+              <strong className="text-[var(--ink-primary)]">Deal Scores (0–100)</strong> (priorizando RAM y tarjetas gráficas) y evalúa alertas para WhatsApp y la bandeja web.
             </p>
           </div>
 
@@ -328,7 +331,11 @@ export function SyncConfirmModal({
                     : "00:00:00"}
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                  Programada: {formatDatePe(quota?.next_scheduled_sync_at)} (Lima 08:00 / 16:00)
+                  Programada: {formatDatePe(quota?.next_scheduled_sync_at)} (Lima{" "}
+                  {(quota?.scheduled_hours_lima || [8, 20])
+                    .map((h) => `${String(h).padStart(2, "0")}:00`)
+                    .join(" / ")}
+                  )
                 </div>
               </div>
             </div>

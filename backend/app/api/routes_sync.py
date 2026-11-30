@@ -7,8 +7,9 @@ from sqlalchemy.orm import Session
 
 from app.connectors.deltron import DeltronClient
 from app.connectors.ingram import IngramClient
-from app.db.models import Distributor, DistributorListing, SyncRun
+from app.db.models import Distributor, DistributorListing, PriceSnapshot, SyncRun
 from app.db.session import get_db
+from app.intelligence.categories import is_high_priority_hardware
 from app.intelligence.scorer import HistoricalStats, compute_deal_score, compute_effective_price
 from app.services.sync_service import sync_deltron, sync_ingram
 
@@ -97,7 +98,9 @@ def refresh_live_sku(listing_id: int, db: Session = Depends(get_db)) -> dict:
                 stock_other=live["stock_other"],
                 category_tier=listing.category_tier,
                 history=HistoricalStats(),
+                is_high_priority=is_high_priority_hardware(listing.category_name, listing.title),
             )
+            now_utc = datetime.now(timezone.utc)
             listing.latest_price_regular = live["price_regular"]
             listing.latest_price_promo = live["price_promo"]
             listing.latest_effective_price = eff
@@ -108,7 +111,27 @@ def refresh_live_sku(listing_id: int, db: Session = Depends(get_db)) -> dict:
             listing.latest_warehouses_json = live["warehouses"]
             listing.latest_deal_score = score
             listing.latest_score_breakdown = breakdown
-            listing.latest_synced_at = datetime.now(timezone.utc)
+            listing.latest_synced_at = now_utc
+            db.add(
+                PriceSnapshot(
+                    listing=listing,
+                    captured_at=now_utc,
+                    currency="USD",
+                    fx_rate_pen=listing.latest_fx_rate_pen,
+                    price_regular=live["price_regular"],
+                    price_promo=live["price_promo"],
+                    effective_price=eff,
+                    promo_type=promo_type,
+                    promo_min_qty=listing.latest_promo_min_qty,
+                    promo_text=listing.latest_promo_text,
+                    stock_total=live["stock_total"],
+                    stock_arequipa=live["stock_arequipa"],
+                    stock_lima=live["stock_lima"],
+                    stock_other=live["stock_other"],
+                    deal_score=score,
+                    score_breakdown_json=breakdown,
+                )
+            )
             db.commit()
             return {"distributor": "deltron", "live": live}
 
