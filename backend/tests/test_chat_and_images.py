@@ -93,6 +93,63 @@ def test_image_file_route_blocks_traversal():
     assert r3.status_code == 404
 
 
+def test_lazy_web_search_skipped_when_distributor_url_succeeds(monkeypatch):
+    from app.db.models import Distributor, DistributorListing
+    from app.services.image_pipeline import recover_listing_image
+
+    # Build a synthetic valid PNG byte buffer
+    img = Image.new("RGB", (300, 300), (240, 240, 240))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([40, 40, 260, 260], fill=(12, 110, 79))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    # Extreme aspect-ratio banner must be rejected
+    banner = Image.new("RGB", (900, 120), (10, 20, 30))
+    b_buf = io.BytesIO()
+    banner.save(b_buf, format="PNG")
+    with pytest.raises(ImagePipelineError):
+        sanitize_and_convert_webp(b_buf.getvalue())
+
+    _, TestingSession = _make_test_client()
+    with TestingSession() as db:
+        dist = Distributor(code="deltron", name="Deltron")
+        db.add(dist)
+        db.commit()
+        db.refresh(dist)
+
+        listing = DistributorListing(
+            distributor_id=dist.id,
+            dist_sku="RAMTEST16G",
+            part_number="KF556C40BB-16",
+            brand_raw="KINGSTON",
+            title="MEMORIA RAM 16GB DDR5",
+            category_name="MEMORIAS RAM",
+            image_url="https://imagenes.deltron.com.pe/images/productos/listados/RAMTEST16G.jpg",
+            latest_stock_total=5,
+            latest_deal_score=50,
+        )
+        db.add(listing)
+        db.commit()
+        db.refresh(listing)
+
+        ddg_called = {"n": 0}
+        monkeypatch.setattr(
+            "app.services.image_pipeline.search_web_image_urls",
+            lambda *_args, **_kwargs: ddg_called.__setitem__("n", ddg_called["n"] + 1) or [],
+        )
+        monkeypatch.setattr(
+            "app.services.image_pipeline._download_bytes_safely",
+            lambda *_args, **_kwargs: png_bytes,
+        )
+
+        res = recover_listing_image(db, listing, allow_web_search=True)
+        assert res.status == "cached"
+        assert res.source_type == "deltron"
+        assert ddg_called["n"] == 0
+
+
 def test_chat_endpoint_fallback_and_openrouter_tool_loop(monkeypatch):
     client, TestingSession = _make_test_client()
     with TestingSession() as db:
@@ -127,6 +184,10 @@ def test_chat_endpoint_fallback_and_openrouter_tool_loop(monkeypatch):
     assert deals[0]["local_image_url"] is None
 
     # 2. Deterministic fallback chat without OpenRouter API key
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
     res = client.post(
         "/api/chat",
         json={"message": "Buscar laptops Lenovo en Arequipa"},
@@ -159,9 +220,6 @@ def test_chat_endpoint_fallback_and_openrouter_tool_loop(monkeypatch):
     assert len(sess_resp.json()["messages"]) == 4
 
     # 3. Simulated OpenRouter tool-calling loop with valid tool execution
-    from app.config import get_settings
-
-    settings = get_settings()
     monkeypatch.setattr(settings, "openrouter_api_key", "sk-test-fake-key")
 
     call_count = {"n": 0}

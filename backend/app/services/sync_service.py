@@ -356,7 +356,11 @@ def ingest_items(
     sync_run.finished_at = datetime.now(timezone.utc)
     db.commit()
 
-    alerts_created = evaluate_alerts(db, distributor_code=distributor_code)
+    alerts_created = evaluate_alerts(
+        db,
+        distributor_code=distributor_code,
+        allow_llm=allow_llm_classification,
+    )
     return {
         "sync_run_id": sync_run.id,
         "distributor": distributor_code,
@@ -368,7 +372,12 @@ def ingest_items(
     }
 
 
-def evaluate_alerts(db: Session, *, distributor_code: str | None = None) -> int:
+def evaluate_alerts(
+    db: Session,
+    *,
+    distributor_code: str | None = None,
+    allow_llm: bool = True,
+) -> int:
     """Evaluate active alert rules against latest listings and dispatch in-app / WhatsApp alerts."""
     rules = db.scalars(select(AlertRule).where(AlertRule.is_active.is_(True))).all()
     if not rules:
@@ -444,7 +453,11 @@ def evaluate_alerts(db: Session, *, distributor_code: str | None = None) -> int:
         if not matched_dicts:
             continue
 
-        llm_result = analyze_top_deals_with_llm([d for _, d in matched_dicts])
+        llm_result = (
+            analyze_top_deals_with_llm([d for _, d in matched_dicts])
+            if allow_llm
+            else {"insights": {}}
+        )
         insights = llm_result.get("insights", {})
 
         for listing, deal_dict in matched_dicts:

@@ -28,11 +28,18 @@ def image_stats(db: Session = Depends(get_db)) -> dict:
 @router.post("/enrich")
 def trigger_image_enrichment(
     min_score: int = Query(default=40, ge=0, le=100),
-    limit: int = Query(default=20, ge=1, le=50),
+    limit: int = Query(default=20, ge=1, le=250),
+    priority_only: bool = Query(default=False),
     db: Session = Depends(get_db),
 ) -> dict:
     """Batch recover & cache images locally for current top offers missing a local image."""
-    return enrich_offer_images(db, min_score=min_score, limit=limit, in_stock_only=True)
+    return enrich_offer_images(
+        db,
+        min_score=min_score,
+        limit=limit,
+        in_stock_only=True,
+        priority_only=priority_only,
+    )
 
 
 @router.post("/fetch/{listing_id}")

@@ -9,22 +9,25 @@ import ipaddress
 from pathlib import Path
 import re
 import socket
+import time
 from urllib.parse import urljoin, urlparse
 
 from ddgs import DDGS
 import httpx
-from PIL import Image, ImageStat, UnidentifiedImageError
+from PIL import Image, ImageOps, ImageStat, UnidentifiedImageError
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db.models import DistributorListing, ProductImage
+from app.intelligence.categories import is_high_priority_hardware
 
 Image.MAX_IMAGE_PIXELS = 25_000_000
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_DIMENSION_PX = 640
 MIN_DIMENSION_PX = 80
+MAX_ASPECT_RATIO = 3.5
 REQUEST_TIMEOUT_SEC = 10.0
 
 PLACEHOLDER_PATTERNS = (
@@ -91,7 +94,11 @@ def validate_public_http_url(url: str) -> str:
     return cleaned
 
 
-def _download_bytes_safely(url: str, max_redirects: int = 2) -> bytes:
+def _download_bytes_safely(
+    url: str,
+    max_redirects: int = 2,
+    http_client: httpx.Client | None = None,
+) -> bytes:
     """Stream external image with hop-by-hop SSRF validation and strict byte limit."""
     current_url = validate_public_http_url(url)
     headers = {
@@ -102,7 +109,9 @@ def _download_bytes_safely(url: str, max_redirects: int = 2) -> bytes:
         "Accept": "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8",
     }
 
-    with httpx.Client(timeout=REQUEST_TIMEOUT_SEC, follow_redirects=False) as client:
+    own_client = http_client is None
+    client = http_client or httpx.Client(timeout=REQUEST_TIMEOUT_SEC, follow_redirects=False)
+    try:
         for _ in range(max_redirects + 1):
             with client.stream("GET", current_url, headers=headers) as resp:
                 if resp.status_code in (301, 302, 303, 307, 308):
@@ -127,12 +136,15 @@ def _download_bytes_safely(url: str, max_redirects: int = 2) -> bytes:
                     if len(buf) > MAX_IMAGE_BYTES:
                         raise ImagePipelineError("La imagen excede el límite máximo de 4 MB.")
                 return bytes(buf)
+    finally:
+        if own_client:
+            client.close()
 
     raise ImagePipelineError("Demasiadas redirecciones al descargar la imagen.")
 
 
 def sanitize_and_convert_webp(raw_bytes: bytes) -> tuple[bytes, int, int]:
-    """Validate actual image bytes with Pillow, reject blank/tiny images, and save clean WebP."""
+    """Validate actual image bytes with Pillow, normalize EXIF/alpha, reject banners/blanks, and encode optimized WebP."""
     try:
         with Image.open(io.BytesIO(raw_bytes)) as img_check:
             fmt = (img_check.format or "").upper()
@@ -144,10 +156,13 @@ def sanitize_and_convert_webp(raw_bytes: bytes) -> tuple[bytes, int, int]:
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise ImagePipelineError(f"Archivo de imagen inválido o corrupto: {exc}") from exc
 
-    with Image.open(io.BytesIO(raw_bytes)) as img:
+    with Image.open(io.BytesIO(raw_bytes)) as raw_img:
+        img = ImageOps.exif_transpose(raw_img)
         w, h = img.size
         if w < MIN_DIMENSION_PX or h < MIN_DIMENSION_PX:
             raise ImagePipelineError(f"Imagen demasiado pequeña ({w}x{h}px).")
+        if max(w / max(1, h), h / max(1, w)) > MAX_ASPECT_RATIO:
+            raise ImagePipelineError(f"Relación de aspecto extrema descartada ({w}x{h}px).")
 
         if img.mode in ("RGBA", "LA", "P"):
             rgba = img.convert("RGBA")
@@ -168,28 +183,38 @@ def sanitize_and_convert_webp(raw_bytes: bytes) -> tuple[bytes, int, int]:
         out_w, out_h = clean_img.size
 
         out_buf = io.BytesIO()
-        clean_img.save(out_buf, format="WEBP", quality=84, method=4)
+        clean_img.save(out_buf, format="WEBP", quality=82, method=5)
         return out_buf.getvalue(), out_w, out_h
 
 
-def _build_search_query(listing: DistributorListing) -> str:
+def _build_search_queries(listing: DistributorListing) -> list[str]:
     brand_raw = (listing.brand_raw or "").split("-")[0].strip()
+    brand_clean = brand_raw if brand_raw and brand_raw.upper() not in ("GENERICO", "SIN MARCA", "NONE") else ""
     mpn = (listing.part_number or "").strip()
-    title_words = re.sub(r"[/|]+", " ", listing.title or "").split()
-    clean_words = [w for w in title_words[:5] if len(w) > 1 and not w.upper().startswith("PRECIO")]
+    sku = (listing.dist_sku or "").strip()
+    title_words = re.sub(r"[/|,]+", " ", listing.title or "").split()
+    clean_words = [
+        w
+        for w in title_words[:6]
+        if len(w) > 1 and not w.upper().startswith(("PRECIO", "PROMO", "COMBO"))
+    ]
 
-    parts: list[str] = []
-    if brand_raw and brand_raw.upper() not in ("GENERICO", "SIN MARCA"):
-        parts.append(brand_raw)
-    if mpn and mpn.upper() != (listing.dist_sku or "").upper():
-        parts.append(mpn)
-    parts.extend(clean_words[:4])
-    return " ".join(parts).strip() or listing.title[:60]
+    queries: list[str] = []
+    # Exact Brand + MPN finds authentic studio renders without Deltron Spanish abbreviations
+    if mpn and len(mpn) >= 4 and mpn.upper() != sku.upper():
+        q_mpn = " ".join(p for p in (brand_clean, mpn, "product") if p)
+        queries.append(q_mpn)
+
+    q_title = " ".join([*(p for p in (brand_clean,) if p), *(mpn and len(mpn) >= 4 and [mpn] or []), *clean_words[:4]]).strip()
+    if q_title and q_title not in queries:
+        queries.append(q_title)
+
+    if not queries:
+        queries.append((listing.title or sku)[:60])
+    return queries
 
 
-def search_web_image_urls(listing: DistributorListing, max_results: int = 5) -> list[str]:
-    """Search public web images via DuckDuckGo using Brand + MPN + Title keywords."""
-    query = _build_search_query(listing)
+def _query_ddg_images(query: str, max_results: int = 5) -> list[str]:
     try:
         rows = DDGS().images(query, max_results=max_results)
     except Exception:
@@ -206,10 +231,26 @@ def search_web_image_urls(listing: DistributorListing, max_results: int = 5) -> 
             continue
         if (width and width < MIN_DIMENSION_PX) or (height and height < MIN_DIMENSION_PX):
             continue
+        if width and height and max(width / height, height / width) > MAX_ASPECT_RATIO:
+            continue
         if url.lower().endswith(".svg"):
             continue
         candidates.append(url)
     return candidates
+
+
+def search_web_image_urls(listing: DistributorListing, max_results: int = 5) -> list[str]:
+    """Search public web images via DuckDuckGo using Brand+MPN first, falling back to title."""
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for query in _build_search_queries(listing):
+        for url in _query_ddg_images(query, max_results=max_results):
+            if url not in seen:
+                seen.add(url)
+                ordered.append(url)
+        if len(ordered) >= 3:
+            break
+    return ordered[:max_results]
 
 
 @dataclass
@@ -225,12 +266,67 @@ class CachedImageResult:
     error_message: str | None = None
 
 
+def _try_cache_candidate(
+    db: Session,
+    listing: DistributorListing,
+    existing: ProductImage | None,
+    images_dir: Path,
+    src_type: str,
+    cand_url: str,
+    *,
+    http_client: httpx.Client | None = None,
+) -> tuple[CachedImageResult | None, str | None, ProductImage | None]:
+    try:
+        raw = _download_bytes_safely(cand_url, http_client=http_client)
+        webp_bytes, out_w, out_h = sanitize_and_convert_webp(raw)
+        filename = f"listing_{listing.id}.webp"
+        target_path = images_dir / filename
+        tmp_path = images_dir / f"listing_{listing.id}.tmp.webp"
+        tmp_path.write_bytes(webp_bytes)
+        tmp_path.replace(target_path)
+
+        row = existing
+        if row is None:
+            row = ProductImage(listing_id=listing.id, source_type=src_type)
+            db.add(row)
+
+        row.source_type = src_type
+        row.source_url = cand_url[:980]
+        row.local_filename = filename
+        row.content_type = "image/webp"
+        row.width = out_w
+        row.height = out_h
+        row.size_bytes = len(webp_bytes)
+        row.status = "cached"
+        row.error_message = None
+        row.fetched_at = datetime.now(timezone.utc)
+        db.commit()
+
+        return (
+            CachedImageResult(
+                listing_id=listing.id,
+                status="cached",
+                source_type=src_type,
+                local_image_url=f"/api/images/file/{filename}",
+                source_url=row.source_url,
+                width=out_w,
+                height=out_h,
+                size_bytes=len(webp_bytes),
+            ),
+            None,
+            row,
+        )
+    except Exception as exc:
+        return None, str(exc), existing
+
+
 def recover_listing_image(
     db: Session,
     listing: DistributorListing,
     *,
     force_refresh: bool = False,
     allow_web_search: bool = True,
+    http_client: httpx.Client | None = None,
 ) -> CachedImageResult:
     """Download, validate, and persist a product image locally for a single listing."""
     images_dir = get_images_dir()
@@ -254,52 +350,41 @@ def recover_listing_image(
             size_bytes=existing.size_bytes,
         )
 
-    candidates: list[tuple[str, str]] = []
-    if not is_placeholder_image_url(listing.image_url):
-        candidates.append((listing.distributor.code if listing.distributor else "deltron", listing.image_url or ""))
+    last_error = "No se encontró ninguna imagen válida."
 
+    # 1. Try distributor CDN URL first (zero web-search overhead when distributor already has one)
+    if not is_placeholder_image_url(listing.image_url):
+        dist_code = listing.distributor.code if listing.distributor else "deltron"
+        cached_res, err, existing = _try_cache_candidate(
+            db,
+            listing,
+            existing,
+            images_dir,
+            dist_code,
+            listing.image_url or "",
+            http_client=http_client,
+        )
+        if cached_res is not None:
+            return cached_res
+        if err:
+            last_error = err
+
+    # 2. Only fall back to DuckDuckGo web search when distributor URL is absent or failed
     if allow_web_search:
         for web_url in search_web_image_urls(listing, max_results=5):
-            candidates.append(("web_search", web_url))
-
-    last_error = "No se encontró ninguna imagen válida."
-    for src_type, cand_url in candidates:
-        try:
-            raw = _download_bytes_safely(cand_url)
-            webp_bytes, out_w, out_h = sanitize_and_convert_webp(raw)
-            filename = f"listing_{listing.id}.webp"
-            target_path = images_dir / filename
-            target_path.write_bytes(webp_bytes)
-
-            if existing is None:
-                existing = ProductImage(listing_id=listing.id, source_type=src_type)
-                db.add(existing)
-
-            existing.source_type = src_type
-            existing.source_url = cand_url[:980]
-            existing.local_filename = filename
-            existing.content_type = "image/webp"
-            existing.width = out_w
-            existing.height = out_h
-            existing.size_bytes = len(webp_bytes)
-            existing.status = "cached"
-            existing.error_message = None
-            existing.fetched_at = datetime.now(timezone.utc)
-            db.commit()
-
-            return CachedImageResult(
-                listing_id=listing.id,
-                status="cached",
-                source_type=src_type,
-                local_image_url=f"/api/images/file/{filename}",
-                source_url=existing.source_url,
-                width=out_w,
-                height=out_h,
-                size_bytes=len(webp_bytes),
+            cached_res, err, existing = _try_cache_candidate(
+                db,
+                listing,
+                existing,
+                images_dir,
+                "web_search",
+                web_url,
+                http_client=http_client,
             )
-        except Exception as exc:
-            last_error = str(exc)
-            continue
+            if cached_res is not None:
+                return cached_res
+            if err:
+                last_error = err
 
     if existing is None:
         existing = ProductImage(listing_id=listing.id, source_type="web_search")
@@ -328,6 +413,9 @@ def enrich_offer_images(
     min_score: int = 40,
     limit: int = 20,
     in_stock_only: bool = True,
+    priority_only: bool = False,
+    allow_web_search: bool = True,
+    web_delay_sec: float = 0.35,
 ) -> dict:
     """Fetch and locally cache images for top active deals lacking cached photos."""
     cached_subq = select(ProductImage.listing_id).where(ProductImage.status == "cached")
@@ -346,24 +434,48 @@ def enrich_offer_images(
         stmt.order_by(
             desc(DistributorListing.latest_deal_score),
             desc(DistributorListing.latest_stock_arequipa),
-        ).limit(limit)
+        )
     ).all()
+
+    if priority_only:
+        candidates = [
+            item
+            for item in candidates
+            if is_high_priority_hardware(item.category_name, item.title)
+        ]
+
+    if not allow_web_search:
+        candidates = [
+            item for item in candidates if not is_placeholder_image_url(item.image_url)
+        ]
+
+    candidates = candidates[:limit]
 
     cached_count = 0
     from_distributor = 0
     from_web = 0
     failed = 0
 
-    for item in candidates:
-        res = recover_listing_image(db, item, force_refresh=False, allow_web_search=True)
-        if res.status == "cached":
-            cached_count += 1
-            if res.source_type == "web_search":
-                from_web += 1
+    with httpx.Client(timeout=REQUEST_TIMEOUT_SEC, follow_redirects=False) as http_client:
+        for item in candidates:
+            used_web = is_placeholder_image_url(item.image_url)
+            res = recover_listing_image(
+                db,
+                item,
+                force_refresh=False,
+                allow_web_search=allow_web_search,
+                http_client=http_client,
+            )
+            if res.status == "cached":
+                cached_count += 1
+                if res.source_type == "web_search":
+                    from_web += 1
+                else:
+                    from_distributor += 1
             else:
-                from_distributor += 1
-        else:
-            failed += 1
+                failed += 1
+            if allow_web_search and used_web and web_delay_sec > 0:
+                time.sleep(web_delay_sec)
 
     total_cached_now = db.scalar(
         select(func.count(ProductImage.id)).where(ProductImage.status == "cached")
