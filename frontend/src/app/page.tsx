@@ -540,132 +540,120 @@ export default function OpportunitiesPage() {
               <article
                 key={item.id}
                 style={{ animationDelay: `${Math.min(idx, 6) * 28}ms` }}
-                className="animate-ledger-in ledger-frame flex flex-col justify-between transition-colors hover:border-[var(--border-strong)]"
+                className="animate-ledger-in ledger-frame flex flex-col justify-between overflow-hidden transition-colors hover:border-[var(--border-strong)]"
               >
-                <div className="p-4 space-y-3">
-                  {/* Top Row: Meta Badges & Score */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-well)] px-2 py-0.5 font-mono text-[11px] font-semibold uppercase text-[var(--ink-primary)]">
-                        {item.distributor}
+                {/* Top Metadata Strip */}
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-well)]/50 px-3.5 py-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-[var(--ink-primary)]">
+                      {item.distributor}
+                    </span>
+                    {item.brand && (
+                      <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                        {item.brand}
                       </span>
-                      {item.brand && (
-                        <span className="rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
-                          {item.brand}
-                        </span>
-                      )}
-                      {item.category_name && (
-                        <span className="truncate max-w-[130px] text-[11px] text-[var(--ink-muted)]">
-                          {item.category_name}
-                        </span>
-                      )}
-                    </div>
-                    <ScoreBadge score={item.deal_score} compact />
+                    )}
+                    {item.category_name && (
+                      <span className="truncate text-[11px] text-[var(--ink-muted)]">
+                        {item.category_name}
+                      </span>
+                    )}
                   </div>
+                  <ScoreBadge score={item.deal_score} compact />
+                </div>
 
-                  {/* Product Thumbnail + Title */}
-                  <div className="flex items-start gap-3">
+                {/* Split Showcase Body: Prominent Photo Left + Details/Price Right */}
+                <div className="p-3.5 space-y-3">
+                  <div className="flex items-stretch gap-3.5">
                     <button
                       type="button"
                       onClick={() => setSelectedListingId(item.id)}
                       aria-label={`Ver ficha de ${item.title}`}
-                      className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)] p-1 hover:border-[var(--border-strong)]"
+                      className="flex h-28 w-28 sm:h-32 sm:w-32 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white p-2 hover:border-[var(--border-strong)] transition-colors"
                     >
                       {item.local_image_url || item.image_url ? (
                         <img
                           src={item.local_image_url || item.image_url || ""}
-                          alt=""
+                          alt={item.title}
                           loading="lazy"
                           className="h-full w-full object-contain"
                         />
                       ) : (
-                        <Package className="h-5 w-5 text-[var(--ink-muted)]" aria-hidden="true" />
+                        <Package className="h-8 w-8 text-[var(--ink-muted)]" aria-hidden="true" />
                       )}
                     </button>
 
-                    <div className="min-w-0 flex-1">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedListingId(item.id)}
-                        className="text-left text-[14px] font-semibold leading-snug text-[var(--ink-primary)] hover:text-[var(--emerald-signal)] transition-colors line-clamp-2"
-                      >
-                        {item.title}
-                      </button>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-[var(--ink-muted)]">
-                        <span>SKU: {item.dist_sku}</span>
-                        {item.part_number && <span>MPN: {item.part_number}</span>}
+                    <div className="min-w-0 flex-1 flex flex-col justify-between gap-2">
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedListingId(item.id)}
+                          className="text-left text-[14px] font-semibold leading-snug text-[var(--ink-primary)] hover:text-[var(--emerald-signal)] transition-colors line-clamp-3"
+                        >
+                          {item.title}
+                        </button>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-[var(--ink-muted)]">
+                          <span>{item.dist_sku}</span>
+                          {item.part_number && <span>· {item.part_number}</span>}
+                        </div>
                       </div>
-                    </div>
-                  </div>
 
-                  {/* Price & Savings Block */}
-                  <div className="flex items-end justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)]/70 px-3 py-2.5">
-                    <div>
-                      <div className="text-[11px] text-[var(--ink-muted)]">
-                        Precio efectivo
-                      </div>
-                      <div className="flex items-baseline gap-2">
-                        <span className="font-mono text-xl font-bold tabular-nums text-[var(--ink-primary)]">
-                          {item.effective_price !== null
-                            ? `$${item.effective_price.toFixed(2)}`
-                            : "S/D"}
-                        </span>
-                        {hasDiscount && (
-                          <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)] line-through">
-                            ${item.price_regular?.toFixed(2)}
+                      <div className="flex flex-wrap items-baseline justify-between gap-1.5 border-t border-[var(--border-subtle)] pt-2">
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="font-mono text-xl font-bold tabular-nums text-[var(--ink-primary)]">
+                            {item.effective_price !== null
+                              ? `$${item.effective_price.toFixed(2)}`
+                              : "S/D"}
                           </span>
-                        )}
-                      </div>
-                    </div>
+                          {hasDiscount && (
+                            <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)] line-through">
+                              ${item.price_regular?.toFixed(2)}
+                            </span>
+                          )}
+                        </div>
 
-                    <div className="text-right">
-                      {discountPct > 0 ? (
-                        <span className="inline-flex items-center rounded border border-[var(--emerald-border)] bg-[var(--emerald-soft)] px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-[var(--emerald-signal)]">
-                          -{discountPct}%
-                        </span>
-                      ) : item.promo_type ? (
-                        <span className="inline-flex items-center gap-1 rounded border border-[var(--amber-border)] bg-[var(--amber-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--amber-signal)]">
-                          <Tag className="h-3 w-3" aria-hidden="true" />
-                          <span>Mín. {item.promo_min_qty}u</span>
-                        </span>
-                      ) : null}
+                        {discountPct > 0 ? (
+                          <span className="inline-flex items-center rounded border border-[var(--emerald-border)] bg-[var(--emerald-soft)] px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums text-[var(--emerald-signal)]">
+                            -{discountPct}%
+                          </span>
+                        ) : item.promo_type ? (
+                          <span className="inline-flex items-center gap-1 rounded border border-[var(--amber-border)] bg-[var(--amber-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--amber-signal)]">
+                            <Tag className="h-3 w-3" aria-hidden="true" />
+                            <span>Mín. {item.promo_min_qty}u</span>
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
                   </div>
 
-                  {/* Warehouse Stock Distribution */}
-                  <div className="grid grid-cols-3 gap-1.5 text-center text-xs">
+                  {/* Compact Single-Line Warehouse Strip */}
+                  <div className="grid grid-cols-3 divide-x divide-[var(--border-subtle)] overflow-hidden rounded-md border border-[var(--border-subtle)] text-[11px]">
                     <div
-                      className={`rounded border px-2 py-1 ${
+                      className={`flex items-center justify-between px-2.5 py-1.5 ${
                         item.stock_arequipa > 0
-                          ? "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald-signal)]"
-                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]"
+                          ? "bg-[var(--emerald-soft)]/70 text-[var(--emerald-signal)]"
+                          : "bg-[var(--bg-surface)] text-[var(--ink-muted)]"
                       }`}
                     >
-                      <span className="block text-[10px] uppercase tracking-wide">
-                        AQP
-                      </span>
+                      <span className="uppercase tracking-wide font-medium">AQP</span>
                       <span className="font-mono font-semibold tabular-nums">
                         {item.stock_arequipa}
                       </span>
                     </div>
                     <div
-                      className={`rounded border px-2 py-1 ${
+                      className={`flex items-center justify-between px-2.5 py-1.5 ${
                         item.stock_lima > 0
-                          ? "border-[var(--border-subtle)] bg-[var(--bg-well)] text-[var(--ink-primary)]"
-                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]"
+                          ? "bg-[var(--bg-well)]/70 text-[var(--ink-primary)]"
+                          : "bg-[var(--bg-surface)] text-[var(--ink-muted)]"
                       }`}
                     >
-                      <span className="block text-[10px] uppercase tracking-wide">
-                        Lima
-                      </span>
+                      <span className="uppercase tracking-wide font-medium">Lima</span>
                       <span className="font-mono font-semibold tabular-nums">
                         {item.stock_lima}
                       </span>
                     </div>
-                    <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[var(--ink-secondary)]">
-                      <span className="block text-[10px] uppercase tracking-wide">
-                        Total
-                      </span>
+                    <div className="flex items-center justify-between bg-[var(--bg-surface)] px-2.5 py-1.5 text-[var(--ink-secondary)]">
+                      <span className="uppercase tracking-wide font-medium">Total</span>
                       <span className="font-mono font-semibold tabular-nums">
                         {item.stock_total}
                       </span>
@@ -674,7 +662,7 @@ export default function OpportunitiesPage() {
                 </div>
 
                 {/* Hairline Card Footer Actions */}
-                <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-4 py-2.5 text-xs">
+                <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-3.5 py-2 text-xs">
                   <button
                     type="button"
                     onClick={() => setSelectedListingId(item.id)}

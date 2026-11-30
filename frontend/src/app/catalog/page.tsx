@@ -269,18 +269,18 @@ export default function CatalogPage() {
                       )}
                     </td>
 
-                    <td className="px-4 py-3 align-top max-w-md">
-                      <div className="flex items-start gap-2.5">
-                        <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-well)] p-0.5">
+                    <td className="px-4 py-3 align-middle max-w-md">
+                      <div className="flex items-center gap-3">
+                        <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md border border-[var(--border-subtle)] bg-white p-1.5">
                           {item.local_image_url || item.image_url ? (
                             <img
                               src={item.local_image_url || item.image_url || ""}
-                              alt=""
+                              alt={item.title}
                               loading="lazy"
                               className="h-full w-full object-contain"
                             />
                           ) : (
-                            <Package className="h-4 w-4 text-[var(--ink-muted)]" aria-hidden="true" />
+                            <Package className="h-5 w-5 text-[var(--ink-muted)]" aria-hidden="true" />
                           )}
                         </div>
                         <div className="min-w-0">
@@ -378,8 +378,22 @@ export default function CatalogPage() {
                 </span>
                 <ScoreBadge score={item.deal_score} compact />
               </div>
-              <div className="text-sm font-semibold text-[var(--ink-primary)] leading-snug line-clamp-2">
-                {item.title}
+              <div className="flex items-start gap-3">
+                <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md border border-[var(--border-subtle)] bg-white p-1">
+                  {item.local_image_url || item.image_url ? (
+                    <img
+                      src={item.local_image_url || item.image_url || ""}
+                      alt={item.title}
+                      loading="lazy"
+                      className="h-full w-full object-contain"
+                    />
+                  ) : (
+                    <Package className="h-5 w-5 text-[var(--ink-muted)]" aria-hidden="true" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1 text-sm font-semibold text-[var(--ink-primary)] leading-snug line-clamp-3">
+                  {item.title}
+                </div>
               </div>
               <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2 text-xs">
                 <span className="font-mono font-bold tabular-nums text-[var(--ink-primary)]">
