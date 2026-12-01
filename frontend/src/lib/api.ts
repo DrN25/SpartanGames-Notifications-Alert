@@ -80,6 +80,13 @@ export interface PreferenceProfileSummary {
   top_brands: PreferenceFeatureStat[];
   top_keywords: PreferenceFeatureStat[];
   top_price_bands: PreferenceFeatureStat[];
+  recent_searches: Array<{
+    query: string;
+    hub?: string | null;
+    count: number;
+    latest_event_id: number;
+    last_searched_at: string;
+  }>;
   top_watched_products: Array<{
     listing_id: number;
     dist_sku: string;
@@ -101,6 +108,7 @@ export interface PreferenceProfileSummary {
     listing_id: number | null;
     dist_sku: string | null;
     title: string | null;
+    query_text?: string | null;
     created_at: string;
   }>;
 }
@@ -422,4 +430,26 @@ export const api = {
   getPreferenceProfile: () => apiFetch<PreferenceProfileSummary>("/api/preferences/profile"),
   resetPreferenceProfile: () =>
     apiFetch<{ ok: boolean }>("/api/preferences/profile", { method: "DELETE" }),
+  deleteSearchHistory: (query?: string) => {
+    const qs = query ? `?query=${encodeURIComponent(query)}` : "";
+    return apiFetch<{ ok: boolean; deleted: number }>(`/api/preferences/searches${qs}`, {
+      method: "DELETE",
+    });
+  },
+  deletePreferenceEvent: (eventId: number) =>
+    apiFetch<{ ok: boolean; deleted: number }>(`/api/preferences/events/${eventId}`, {
+      method: "DELETE",
+    }),
+  deleteWatchedProduct: (listingId: number) =>
+    apiFetch<{ ok: boolean; deleted: number }>(`/api/preferences/products/${listingId}`, {
+      method: "DELETE",
+    }),
+  deletePreferenceFeature: (
+    featureType: "category" | "subcategory" | "brand" | "keyword" | "price_band" | "hub",
+    featureValue: string
+  ) =>
+    apiFetch<{ ok: boolean; deleted: number }>(
+      `/api/preferences/features?feature_type=${encodeURIComponent(featureType)}&feature_value=${encodeURIComponent(featureValue)}`,
+      { method: "DELETE" }
+    ),
 };

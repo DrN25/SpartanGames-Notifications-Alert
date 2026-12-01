@@ -8,7 +8,7 @@ import math
 import re
 from typing import Any
 
-from sqlalchemy import delete, desc, func, select
+from sqlalchemy import asc, delete, desc, func, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -177,40 +177,18 @@ def _upsert_feature_weight(
         row.last_interacted_at = now
 
 
-def record_user_interaction(
+def _apply_event_to_state(
     db: Session,
     *,
-    event_type: str,
-    listing_id: int | None = None,
-    dwell_seconds: float = 0.0,
-    surface: str = "opportunities",
-    metadata: dict[str, Any] | None = None,
-    profile_key: str = "default",
-    now_utc: datetime | None = None,
-) -> UserInteractionEvent:
-    """Persist one implicit signal and incrementally update decayed preference & product tables."""
-    now = now_utc or datetime.now(timezone.utc)
-    weight = compute_event_weight(event_type, dwell_seconds)
-
-    listing = db.get(DistributorListing, listing_id) if listing_id is not None else None
-    event = UserInteractionEvent(
-        profile_key=profile_key,
-        listing_id=listing.id if listing else None,
-        event_type=event_type,
-        surface=surface[:32],
-        dwell_seconds=max(0.0, float(dwell_seconds)),
-        weight=weight,
-        metadata_json=metadata,
-        created_at=now,
-    )
-    db.add(event)
-
-    existing_feats = {
-        (row.feature_type, row.feature_value): row
-        for row in db.scalars(
-            select(UserPreferenceFeature).where(UserPreferenceFeature.profile_key == profile_key)
-        ).all()
-    }
+    event: UserInteractionEvent,
+    listing: DistributorListing | None,
+    existing_feats: dict[tuple[str, str], UserPreferenceFeature],
+    existing_affs: dict[int, UserProductAffinity],
+) -> None:
+    """Apply one interaction event onto mutable feature and product affinity state."""
+    now = _ensure_utc(event.created_at)
+    weight = float(event.weight)
+    profile_key = event.profile_key
 
     if listing is not None:
         for ftype, fval, rel_weight in extract_listing_features(listing):
@@ -224,12 +202,7 @@ def record_user_interaction(
                 existing_map=existing_feats,
             )
 
-        aff = db.scalar(
-            select(UserProductAffinity).where(
-                UserProductAffinity.profile_key == profile_key,
-                UserProductAffinity.listing_id == listing.id,
-            )
-        )
+        aff = existing_affs.get(listing.id)
         if aff is None:
             aff = UserProductAffinity(
                 profile_key=profile_key,
@@ -243,25 +216,26 @@ def record_user_interaction(
                 last_interacted_at=now,
             )
             db.add(aff)
+            existing_affs[listing.id] = aff
         else:
             aff.decayed_interest = round(
                 aff.decayed_interest * decay_multiplier(aff.last_interacted_at, now) + weight, 4
             )
             aff.last_interacted_at = now
 
-        if event_type == "view_detail":
+        if event.event_type == "view_detail":
             aff.view_count += 1
-        elif event_type == "live_verify":
+        elif event.event_type == "live_verify":
             aff.live_verify_count += 1
-        elif event_type == "external_click":
+        elif event.event_type == "external_click":
             aff.external_click_count += 1
-        elif event_type in ("chat_ask", "chat_pin"):
+        elif event.event_type in ("chat_ask", "chat_pin"):
             aff.chat_count += 1
-        elif event_type == "dwell_detail":
-            aff.total_dwell_seconds = round(aff.total_dwell_seconds + max(0.0, dwell_seconds), 1)
+        elif event.event_type == "dwell_detail":
+            aff.total_dwell_seconds = round(aff.total_dwell_seconds + max(0.0, float(event.dwell_seconds)), 1)
 
-    elif metadata:
-        # Also learn softly from explicit user searches and priority/hub filters
+    elif event.metadata_json:
+        metadata = event.metadata_json
         hub = str(metadata.get("hub") or "").lower()
         if hub == "arequipa":
             _upsert_feature_weight(
@@ -321,9 +295,93 @@ def record_user_interaction(
                         existing_map=existing_feats,
                     )
 
+
+def record_user_interaction(
+    db: Session,
+    *,
+    event_type: str,
+    listing_id: int | None = None,
+    dwell_seconds: float = 0.0,
+    surface: str = "opportunities",
+    metadata: dict[str, Any] | None = None,
+    profile_key: str = "default",
+    now_utc: datetime | None = None,
+) -> UserInteractionEvent:
+    """Persist one implicit signal and incrementally update decayed preference & product tables."""
+    now = now_utc or datetime.now(timezone.utc)
+    weight = compute_event_weight(event_type, dwell_seconds)
+
+    listing = db.get(DistributorListing, listing_id) if listing_id is not None else None
+    event = UserInteractionEvent(
+        profile_key=profile_key,
+        listing_id=listing.id if listing else None,
+        event_type=event_type,
+        surface=surface[:32],
+        dwell_seconds=max(0.0, float(dwell_seconds)),
+        weight=weight,
+        metadata_json=metadata,
+        created_at=now,
+    )
+    db.add(event)
+
+    existing_feats = {
+        (row.feature_type, row.feature_value): row
+        for row in db.scalars(
+            select(UserPreferenceFeature).where(UserPreferenceFeature.profile_key == profile_key)
+        ).all()
+    }
+    existing_affs: dict[int, UserProductAffinity] = {}
+    if listing is not None:
+        aff = db.scalar(
+            select(UserProductAffinity).where(
+                UserProductAffinity.profile_key == profile_key,
+                UserProductAffinity.listing_id == listing.id,
+            )
+        )
+        if aff is not None:
+            existing_affs[listing.id] = aff
+
+    _apply_event_to_state(
+        db,
+        event=event,
+        listing=listing,
+        existing_feats=existing_feats,
+        existing_affs=existing_affs,
+    )
+
     db.commit()
     db.refresh(event)
     return event
+
+
+def rebuild_profile_aggregates(db: Session, *, profile_key: str = "default") -> None:
+    """Recompute feature weights and product affinities deterministically from remaining events."""
+    db.execute(delete(UserPreferenceFeature).where(UserPreferenceFeature.profile_key == profile_key))
+    db.execute(delete(UserProductAffinity).where(UserProductAffinity.profile_key == profile_key))
+    db.flush()
+
+    events = db.scalars(
+        select(UserInteractionEvent)
+        .where(UserInteractionEvent.profile_key == profile_key)
+        .order_by(asc(UserInteractionEvent.created_at), asc(UserInteractionEvent.id))
+    ).all()
+    if not events:
+        db.commit()
+        return
+
+    listing_ids = {ev.listing_id for ev in events if ev.listing_id is not None}
+    listings_by_id: dict[int, DistributorListing] = {}
+    if listing_ids:
+        for lst in db.scalars(select(DistributorListing).where(DistributorListing.id.in_(listing_ids))).all():
+            listings_by_id[lst.id] = lst
+
+    feats: dict[tuple[str, str], UserPreferenceFeature] = {}
+    affs: dict[int, UserProductAffinity] = {}
+    for ev in events:
+        lst = listings_by_id.get(ev.listing_id) if ev.listing_id is not None else None
+        _apply_event_to_state(db, event=ev, listing=lst, existing_feats=feats, existing_affs=affs)
+
+    db.commit()
 
 
 @dataclass
@@ -494,9 +552,38 @@ def get_user_profile_summary(
         select(UserInteractionEvent, DistributorListing.title, DistributorListing.dist_sku)
         .outerjoin(DistributorListing, DistributorListing.id == UserInteractionEvent.listing_id)
         .where(UserInteractionEvent.profile_key == profile_key)
-        .order_by(desc(UserInteractionEvent.created_at))
-        .limit(8)
+        .order_by(desc(UserInteractionEvent.created_at), desc(UserInteractionEvent.id))
+        .limit(12)
     ).all()
+
+    search_events = db.scalars(
+        select(UserInteractionEvent)
+        .where(
+            UserInteractionEvent.profile_key == profile_key,
+            UserInteractionEvent.event_type == "search_filter",
+        )
+        .order_by(desc(UserInteractionEvent.created_at), desc(UserInteractionEvent.id))
+        .limit(80)
+    ).all()
+
+    grouped_searches: dict[str, dict[str, Any]] = {}
+    for ev in search_events:
+        meta = ev.metadata_json or {}
+        q_raw = str(meta.get("query") or "").strip()
+        if not q_raw:
+            continue
+        norm_q = q_raw.lower()
+        existing_q = grouped_searches.get(norm_q)
+        if existing_q is None:
+            grouped_searches[norm_q] = {
+                "query": q_raw,
+                "hub": meta.get("hub"),
+                "count": 1,
+                "latest_event_id": ev.id,
+                "last_searched_at": ev.created_at.isoformat(),
+            }
+        else:
+            existing_q["count"] += 1
 
     hubs = top_features("hub", 2)
     return {
@@ -509,6 +596,7 @@ def get_user_profile_summary(
         "top_brands": top_features("brand", 5),
         "top_keywords": top_features("keyword", 6),
         "top_price_bands": top_features("price_band", 3),
+        "recent_searches": list(grouped_searches.values())[:15],
         "top_watched_products": [
             {
                 "listing_id": listing.id,
@@ -534,11 +622,100 @@ def get_user_profile_summary(
                 "listing_id": ev.listing_id,
                 "dist_sku": sku,
                 "title": title,
+                "query_text": (ev.metadata_json or {}).get("query"),
                 "created_at": ev.created_at.isoformat(),
             }
             for ev, title, sku in recent
         ],
     }
+
+
+def delete_user_event(
+    db: Session,
+    *,
+    event_id: int,
+    profile_key: str = "default",
+) -> dict[str, Any]:
+    """Delete a single interaction event and deterministically rebuild preferences."""
+    res = db.execute(
+        delete(UserInteractionEvent).where(
+            UserInteractionEvent.id == event_id,
+            UserInteractionEvent.profile_key == profile_key,
+        )
+    )
+    deleted = int(res.rowcount or 0)
+    if deleted > 0:
+        rebuild_profile_aggregates(db, profile_key=profile_key)
+    else:
+        db.commit()
+    return {"ok": True, "deleted": deleted}
+
+
+def delete_search_history(
+    db: Session,
+    *,
+    query: str | None = None,
+    profile_key: str = "default",
+) -> dict[str, Any]:
+    """Delete recorded search_filter events (single query or all) and recompute preferences."""
+    events = db.scalars(
+        select(UserInteractionEvent).where(
+            UserInteractionEvent.profile_key == profile_key,
+            UserInteractionEvent.event_type == "search_filter",
+        )
+    ).all()
+
+    target_norm = query.strip().lower() if query and query.strip() else None
+    delete_ids: list[int] = []
+    for ev in events:
+        ev_q = str((ev.metadata_json or {}).get("query") or "").strip().lower()
+        if target_norm is None:
+            delete_ids.append(ev.id)
+        elif ev_q == target_norm:
+            delete_ids.append(ev.id)
+
+    if delete_ids:
+        db.execute(delete(UserInteractionEvent).where(UserInteractionEvent.id.in_(delete_ids)))
+        rebuild_profile_aggregates(db, profile_key=profile_key)
+    return {"ok": True, "deleted": len(delete_ids)}
+
+
+def delete_watched_product(
+    db: Session,
+    *,
+    listing_id: int,
+    profile_key: str = "default",
+) -> dict[str, Any]:
+    """Forget all interactions tied to one listing and recompute preferences."""
+    res = db.execute(
+        delete(UserInteractionEvent).where(
+            UserInteractionEvent.profile_key == profile_key,
+            UserInteractionEvent.listing_id == listing_id,
+        )
+    )
+    deleted = int(res.rowcount or 0)
+    if deleted > 0:
+        rebuild_profile_aggregates(db, profile_key=profile_key)
+    return {"ok": True, "deleted": deleted}
+
+
+def delete_preference_feature(
+    db: Session,
+    *,
+    feature_type: str,
+    feature_value: str,
+    profile_key: str = "default",
+) -> dict[str, Any]:
+    """Remove a specific learned preference attribute row (brand/keyword/category/hub)."""
+    res = db.execute(
+        delete(UserPreferenceFeature).where(
+            UserPreferenceFeature.profile_key == profile_key,
+            UserPreferenceFeature.feature_type == feature_type,
+            UserPreferenceFeature.feature_value == feature_value,
+        )
+    )
+    db.commit()
+    return {"ok": True, "deleted": int(res.rowcount or 0)}
 
 
 def reset_user_profile(db: Session, *, profile_key: str = "default") -> dict[str, bool]:

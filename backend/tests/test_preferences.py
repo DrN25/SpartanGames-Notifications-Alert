@@ -166,3 +166,84 @@ def test_preference_engine_learns_from_clicks_dwell_and_time_decay():
     reset_res = client.delete("/api/preferences/profile")
     assert reset_res.status_code == 200
     assert client.get("/api/preferences/profile").json()["confidence_pct"] == 0
+
+
+def test_selective_deletion_of_searches_events_features_and_products():
+    client, TestingSession = _make_client()
+    with TestingSession() as db:
+        ingest_items(
+            db,
+            distributor_code="deltron",
+            trigger_type="manual",
+            endpoint="/api/catalogo",
+            items=[
+                NormalizedItem(
+                    distributor_code="deltron",
+                    dist_sku="GPU4060ASUS",
+                    part_number="DUAL-RTX4060-8G",
+                    brand_raw="ASUS",
+                    title="TARJETA DE VIDEO ASUS RTX 4060 8GB GDDR6",
+                    category_name="TARJETAS DE VIDEO / DISPOSITIVOS DE VIDEO",
+                    subcategory_name="TARJETAS DE VIDEO",
+                    price_regular=420.0,
+                    price_promo=355.0,
+                    promo_text="Oferta GPU ASUS",
+                    stock_arequipa=3,
+                    stock_lima=5,
+                ),
+            ],
+            allow_llm_classification=False,
+        )
+
+    gpu = client.get("/api/deals?min_score=0").json()["items"][0]
+
+    # Track two distinct searches + one product view
+    r1 = client.post(
+        "/api/preferences/track",
+        json={
+            "event_type": "search_filter",
+            "surface": "opportunities",
+            "metadata": {"query": "RTX 4060 ASUS", "hub": "arequipa"},
+        },
+    )
+    r2 = client.post(
+        "/api/preferences/track",
+        json={
+            "event_type": "search_filter",
+            "surface": "opportunities",
+            "metadata": {"query": "DDR5 Kingston", "hub": "all"},
+        },
+    )
+    r3 = client.post(
+        "/api/preferences/track",
+        json={"event_type": "view_detail", "listing_id": gpu["id"], "surface": "modal"},
+    )
+    assert r1.status_code == 200 and r2.status_code == 200 and r3.status_code == 200
+
+    prof = client.get("/api/preferences/profile").json()
+    queries = [s["query"] for s in prof["recent_searches"]]
+    assert "RTX 4060 ASUS" in queries and "DDR5 Kingston" in queries
+
+    # Delete a single searched phrase ("DDR5 Kingston")
+    del_one = client.delete("/api/preferences/searches", params={"query": "DDR5 Kingston"})
+    assert del_one.status_code == 200 and del_one.json()["deleted"] == 1
+    prof_after = client.get("/api/preferences/profile").json()
+    assert [s["query"] for s in prof_after["recent_searches"]] == ["RTX 4060 ASUS"]
+    assert all(k["name"] != "DDR5" for k in prof_after["top_keywords"])
+
+    # Delete a specific learned brand feature tag
+    del_feat = client.delete(
+        "/api/preferences/features",
+        params={"feature_type": "brand", "feature_value": "ASUS"},
+    )
+    assert del_feat.status_code == 200 and del_feat.json()["deleted"] == 1
+    assert all(b["name"] != "ASUS" for b in client.get("/api/preferences/profile").json()["top_brands"])
+
+    # Delete remaining search history in bulk & single product affinity
+    del_searches = client.delete("/api/preferences/searches")
+    assert del_searches.status_code == 200 and del_searches.json()["deleted"] == 1
+    del_prod = client.delete(f"/api/preferences/products/{gpu['id']}")
+    assert del_prod.status_code == 200 and del_prod.json()["deleted"] == 1
+
+    final_prof = client.get("/api/preferences/profile").json()
+    assert final_prof["total_events"] == 0 and final_prof["confidence_pct"] == 0

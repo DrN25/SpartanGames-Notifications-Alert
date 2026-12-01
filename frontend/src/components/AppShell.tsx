@@ -1,15 +1,16 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Bell,
   Boxes,
   MessageSquareText,
   TrendingDown,
 } from "lucide-react";
-import { useWorkspace } from "@/components/AssistantDrawer";
+import { PENDING_UI_ACTION_KEY, useWorkspace } from "@/components/AssistantDrawer";
+import { PreferenceProfileModal } from "@/components/PreferenceProfileModal";
 
 const NAV_ITEMS = [
   { href: "/", label: "Oportunidades", shortLabel: "Oportunidades", icon: TrendingDown },
@@ -19,7 +20,38 @@ const NAV_ITEMS = [
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const { toggleAssistant, unreadCount } = useWorkspace();
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+
+  useEffect(() => {
+    const onOpenPrefs = () => setProfileModalOpen(true);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        setProfileModalOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("argos:open-preferences", onOpenPrefs);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("argos:open-preferences", onOpenPrefs);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+
+  function handleSelectSkuFromProfile(listingId: number) {
+    setProfileModalOpen(false);
+    if (pathname === "/") {
+      window.dispatchEvent(new CustomEvent("argos:open-listing", { detail: { listingId } }));
+      return;
+    }
+    window.sessionStorage.setItem(
+      PENDING_UI_ACTION_KEY,
+      JSON.stringify({ eventName: "argos:open-listing", detail: { listingId } })
+    );
+    router.push("/");
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
@@ -120,11 +152,29 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <span>
             Argos Desk · Deltron e Ingram Micro Perú · Precios referenciales mayoristas en USD sin IGV salvo indicación
           </span>
-          <span className="font-mono text-[11px]">
-            Hubs prioritarios: Arequipa y Lima
-          </span>
+          <div className="flex items-center gap-2 font-mono text-[11px]">
+            <span>Hubs prioritarios: Arequipa y Lima</span>
+            <button
+              type="button"
+              onClick={() => setProfileModalOpen(true)}
+              aria-label="Abrir configuración privada de preferencias y búsquedas (Ctrl+Shift+P)"
+              title="Privacidad y perfil aprendido (Ctrl+Shift+P)"
+              className="text-[var(--ink-muted)]/60 hover:text-[var(--ink-primary)] transition-colors focus-visible:outline-none focus-visible:underline"
+            >
+              · Privacidad
+            </button>
+          </div>
         </div>
       </footer>
+
+      <PreferenceProfileModal
+        open={profileModalOpen}
+        onClose={() => setProfileModalOpen(false)}
+        onSelectSku={handleSelectSkuFromProfile}
+        onResetComplete={() => {
+          window.dispatchEvent(new CustomEvent("argos:preference-updated"));
+        }}
+      />
     </div>
   );
 }

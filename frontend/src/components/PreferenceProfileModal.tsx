@@ -7,6 +7,8 @@ import {
   Cpu,
   MapPin,
   RotateCcw,
+  Search,
+  SlidersHorizontal,
   Tag,
   Trash2,
   X,
@@ -42,10 +44,15 @@ export function PreferenceProfileModal({
   const [profile, setProfile] = useState<PreferenceProfileSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [editMode, setEditMode] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (backdropRef.current) backdropRef.current.inert = !open;
-    if (!open) return;
+    if (!open) {
+      setEditMode(false);
+      return;
+    }
     setLoading(true);
     api
       .getPreferenceProfile()
@@ -63,16 +70,32 @@ export function PreferenceProfileModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
+  async function refreshAfterMutation() {
+    const fresh = await api.getPreferenceProfile();
+    setProfile(fresh);
+    onResetComplete?.();
+    window.dispatchEvent(new CustomEvent("argos:preference-updated"));
+  }
+
   async function handleReset() {
     if (resetting) return;
     setResetting(true);
     try {
       await api.resetPreferenceProfile();
-      const fresh = await api.getPreferenceProfile();
-      setProfile(fresh);
-      onResetComplete?.();
+      await refreshAfterMutation();
     } finally {
       setResetting(false);
+    }
+  }
+
+  async function handleRunDelete(key: string, action: () => Promise<unknown>) {
+    if (busyKey !== null) return;
+    setBusyKey(key);
+    try {
+      await action();
+      await refreshAfterMutation();
+    } finally {
+      setBusyKey(null);
     }
   }
 
@@ -183,13 +206,31 @@ export function PreferenceProfileModal({
                       </div>
                       {profile.top_categories.map((cat) => (
                         <div key={cat.name} className="space-y-1">
-                          <div className="flex items-center justify-between text-[11px]">
+                          <div className="flex items-center justify-between text-[11px] gap-2">
                             <span className="truncate font-medium text-[var(--ink-secondary)]">
                               {cat.name}
                             </span>
-                            <span className="ml-2 font-mono tabular-nums text-[var(--ink-muted)]">
-                              {cat.weight} pts
-                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="font-mono tabular-nums text-[var(--ink-muted)]">
+                                {cat.weight} pts
+                              </span>
+                              {editMode && (
+                                <button
+                                  type="button"
+                                  disabled={busyKey !== null}
+                                  onClick={() =>
+                                    void handleRunDelete(`cat:${cat.name}`, () =>
+                                      api.deletePreferenceFeature("category", cat.name)
+                                    )
+                                  }
+                                  aria-label={`Olvidar categoría ${cat.name}`}
+                                  title="Quitar categoría del perfil"
+                                  className="rounded p-0.5 text-[var(--danger-signal)] hover:bg-[var(--danger-soft)] disabled:opacity-40"
+                                >
+                                  <X className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
                           </div>
                           <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-well)]">
                             <div
@@ -211,17 +252,47 @@ export function PreferenceProfileModal({
                           {profile.top_brands.map((b) => (
                             <span
                               key={b.name}
-                              className="rounded border border-[var(--hub-lima-border)] bg-[var(--hub-lima-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--hub-lima-ink)]"
+                              className="inline-flex items-center gap-1 rounded border border-[var(--hub-lima-border)] bg-[var(--hub-lima-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--hub-lima-ink)]"
                             >
-                              {b.name} ({b.weight})
+                              <span>{b.name} ({b.weight})</span>
+                              {editMode && (
+                                <button
+                                  type="button"
+                                  disabled={busyKey !== null}
+                                  onClick={() =>
+                                    void handleRunDelete(`brand:${b.name}`, () =>
+                                      api.deletePreferenceFeature("brand", b.name)
+                                    )
+                                  }
+                                  aria-label={`Olvidar marca ${b.name}`}
+                                  className="rounded-full p-0.5 hover:bg-black/10 disabled:opacity-40"
+                                >
+                                  <X className="h-2.5 w-2.5" aria-hidden="true" />
+                                </button>
+                              )}
                             </span>
                           ))}
                           {profile.top_keywords.map((k) => (
                             <span
                               key={k.name}
-                              className="rounded border border-[var(--hub-other-border)] bg-[var(--hub-other-soft)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--hub-other-ink)]"
+                              className="inline-flex items-center gap-1 rounded border border-[var(--hub-other-border)] bg-[var(--hub-other-soft)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--hub-other-ink)]"
                             >
-                              {k.name}
+                              <span>{k.name}</span>
+                              {editMode && (
+                                <button
+                                  type="button"
+                                  disabled={busyKey !== null}
+                                  onClick={() =>
+                                    void handleRunDelete(`kw:${k.name}`, () =>
+                                      api.deletePreferenceFeature("keyword", k.name)
+                                    )
+                                  }
+                                  aria-label={`Olvidar etiqueta ${k.name}`}
+                                  className="rounded-full p-0.5 hover:bg-black/10 disabled:opacity-40"
+                                >
+                                  <X className="h-2.5 w-2.5" aria-hidden="true" />
+                                </button>
+                              )}
                             </span>
                           ))}
                         </div>
@@ -246,6 +317,62 @@ export function PreferenceProfileModal({
                       )}
                     </div>
                   </div>
+
+                  {/* Recorded Search Queries with Selective Deletion */}
+                  {profile.recent_searches && profile.recent_searches.length > 0 && (
+                    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
+                          <Search className="h-3.5 w-3.5 text-[var(--ink-muted)]" aria-hidden="true" />
+                          <span>Lo que buscaste ({profile.recent_searches.length})</span>
+                        </div>
+                        {editMode && (
+                          <button
+                            type="button"
+                            disabled={busyKey !== null}
+                            onClick={() =>
+                              void handleRunDelete("clear-searches", () => api.deleteSearchHistory())
+                            }
+                            className="btn-tactile inline-flex items-center gap-1 rounded border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--danger-signal)] hover:opacity-90 disabled:opacity-40"
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            <span>Borrar todas mis búsquedas</span>
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {profile.recent_searches.map((s) => (
+                          <div
+                            key={s.query}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)] px-2.5 py-1 text-xs text-[var(--ink-primary)]"
+                          >
+                            <span className="font-medium">{s.query}</span>
+                            {s.count > 1 && (
+                              <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                                ×{s.count}
+                              </span>
+                            )}
+                            {editMode && (
+                              <button
+                                type="button"
+                                disabled={busyKey !== null}
+                                onClick={() =>
+                                  void handleRunDelete(`sq:${s.query}`, () =>
+                                    api.deleteSearchHistory(s.query)
+                                  )
+                                }
+                                aria-label={`Eliminar búsqueda ${s.query}`}
+                                title="Eliminar esta búsqueda"
+                                className="rounded p-0.5 text-[var(--danger-signal)] hover:bg-[var(--danger-soft)] disabled:opacity-40"
+                              >
+                                <X className="h-3 w-3" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Most Watched Products */}
                   {profile.top_watched_products.length > 0 && (
@@ -277,6 +404,22 @@ export function PreferenceProfileModal({
                                 </span>
                               )}
                               <span>{Math.round(p.total_dwell_seconds)}s</span>
+                              {editMode && (
+                                <button
+                                  type="button"
+                                  disabled={busyKey !== null}
+                                  onClick={() =>
+                                    void handleRunDelete(`prod:${p.listing_id}`, () =>
+                                      api.deleteWatchedProduct(p.listing_id)
+                                    )
+                                  }
+                                  aria-label={`Olvidar producto ${p.dist_sku}`}
+                                  title="Eliminar historial de este producto"
+                                  className="rounded p-0.5 text-[var(--danger-signal)] hover:bg-[var(--danger-soft)] disabled:opacity-40"
+                                >
+                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              )}
                             </div>
                           </div>
                         ))}
@@ -292,19 +435,38 @@ export function PreferenceProfileModal({
                         <span>Últimas trazas registradas</span>
                       </div>
                       <div className="space-y-1 text-[11px]">
-                        {profile.recent_events.slice(0, 5).map((ev) => (
+                        {profile.recent_events.slice(0, 8).map((ev) => (
                           <div
                             key={ev.id}
                             className="flex items-center justify-between gap-2 text-[var(--ink-secondary)]"
                           >
                             <span className="truncate">
                               <strong>{EVENT_LABELS[ev.event_type] || ev.event_type}</strong>
+                              {ev.query_text ? ` · "${ev.query_text}"` : ""}
                               {ev.dist_sku ? ` · ${ev.dist_sku}` : ""}
                               {ev.dwell_seconds > 0 ? ` (${Math.round(ev.dwell_seconds)}s)` : ""}
                             </span>
-                            <span className="shrink-0 font-mono text-[10px] text-[var(--ink-muted)]">
-                              +{ev.weight} pts
-                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                                +{ev.weight} pts
+                              </span>
+                              {editMode && (
+                                <button
+                                  type="button"
+                                  disabled={busyKey !== null}
+                                  onClick={() =>
+                                    void handleRunDelete(`ev:${ev.id}`, () =>
+                                      api.deletePreferenceEvent(ev.id)
+                                    )
+                                  }
+                                  aria-label={`Eliminar evento ${ev.id}`}
+                                  title="Eliminar esta señal"
+                                  className="rounded p-0.5 text-[var(--danger-signal)] hover:bg-[var(--danger-soft)] disabled:opacity-40"
+                                >
+                                  <X className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -316,20 +478,38 @@ export function PreferenceProfileModal({
           ) : null}
         </div>
 
-        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-well)] px-5 py-3">
-          <button
-            type="button"
-            disabled={resetting || !profile || profile.total_events === 0}
-            onClick={() => void handleReset()}
-            className="btn-tactile inline-flex items-center gap-1.5 rounded-md border border-[var(--danger-border)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--danger-signal)] hover:bg-[var(--danger-soft)] disabled:opacity-40"
-          >
-            {resetting ? (
-              <RotateCcw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-well)] px-5 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={!profile || profile.total_events === 0}
+              onClick={() => setEditMode((prev) => !prev)}
+              className={`btn-tactile inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium disabled:opacity-40 ${
+                editMode
+                  ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-white"
+                  : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{editMode ? "Ocultar edición" : "Gestionar búsquedas y trazas"}</span>
+            </button>
+
+            {editMode && (
+              <button
+                type="button"
+                disabled={resetting || !profile || profile.total_events === 0}
+                onClick={() => void handleReset()}
+                className="btn-tactile inline-flex items-center gap-1.5 rounded-md border border-[var(--danger-border)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--danger-signal)] hover:bg-[var(--danger-soft)] disabled:opacity-40"
+              >
+                {resetting ? (
+                  <RotateCcw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>Reiniciar todo el perfil</span>
+              </button>
             )}
-            <span>Reiniciar perfil aprendido</span>
-          </button>
+          </div>
 
           <button
             type="button"

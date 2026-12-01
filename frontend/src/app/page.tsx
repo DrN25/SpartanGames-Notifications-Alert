@@ -30,7 +30,6 @@ import {
 import { ScoreBadge } from "@/components/ScoreBadge";
 import { ProductDetailModal } from "@/components/ProductDetailModal";
 import { SyncConfirmModal } from "@/components/SyncConfirmModal";
-import { PreferenceProfileModal } from "@/components/PreferenceProfileModal";
 import { PENDING_UI_ACTION_KEY, useWorkspace } from "@/components/AssistantDrawer";
 
 const PAGE_SIZE = 20;
@@ -179,7 +178,6 @@ export default function OpportunitiesPage() {
   const [offset, setOffset] = useState(0);
 
   const [selectedListingId, setSelectedListingId] = useState<number | null>(null);
-  const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [profileConfidencePct, setProfileConfidencePct] = useState(0);
   const lastTrackedFilterRef = useRef<string>("");
 
@@ -419,19 +417,6 @@ export default function OpportunitiesPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setProfileModalOpen(true)}
-            title="Ver preferencias aprendidas por el sistema a partir de tus clics y lecturas"
-            className="btn-tactile inline-flex items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-well)]"
-          >
-            <BrainCircuit className="h-3.5 w-3.5 text-[#0f766e]" aria-hidden="true" />
-            <span>Perfil aprendido</span>
-            <span className="rounded bg-[#f0fdfa] border border-[#0f766e]/25 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#115e59] tabular-nums">
-              {profileConfidencePct}%
-            </span>
-          </button>
-
           <button
             type="button"
             onClick={() => void handleOpenSyncModal()}
@@ -1126,18 +1111,6 @@ export default function OpportunitiesPage() {
         syncingMode={syncingMode}
         onClose={() => setSyncModalOpen(false)}
         onConfirmSync={handleConfirmDeltronSync}
-      />
-
-      <PreferenceProfileModal
-        open={profileModalOpen}
-        onClose={() => setProfileModalOpen(false)}
-        onSelectSku={(listingId) => {
-          setProfileModalOpen(false);
-          setSelectedListingId(listingId);
-        }}
-        onResetComplete={() => {
-          void loadDeals();
-        }}
       />
     </div>
   );
