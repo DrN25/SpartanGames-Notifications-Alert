@@ -1,0 +1,75 @@
+services:
+  argos-postgres:
+    image: postgres:16-alpine
+    container_name: argos_postgres
+    restart: unless-stopped
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "max_connections=40"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-alerts}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-alerts_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-notifications_alert}
+    volumes:
+      - pgdata_prod:/var/lib/postgresql/data
+    networks:
+      - argos_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-alerts} -d ${POSTGRES_DB:-notifications_alert}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  argos-backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: argos_backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-alerts}:${POSTGRES_PASSWORD:-alerts_pass}@argos-postgres:5432/${POSTGRES_DB:-notifications_alert}
+      ENABLE_SCHEDULER: ${ENABLE_SCHEDULER:-true}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-https://argos.138-68-55-242.sslip.io}
+    volumes:
+      - ./data:/app/data
+    ports:
+      - "127.0.0.1:${BACKEND_BIND_PORT:-8005}:8001"
+    networks:
+      - argos_net
+    depends_on:
+      argos-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  argos-frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        BACKEND_INTERNAL_URL: http://argos-backend:8001
+    container_name: argos_frontend
+    restart: unless-stopped
+    environment:
+      BACKEND_INTERNAL_URL: http://argos-backend:8001
+    ports:
+      - "127.0.0.1:${FRONTEND_BIND_PORT:-3005}:3000"
+    networks:
+      - argos_net
+      - caddy_net
+    depends_on:
+      argos-backend:
+        condition: service_healthy
+
+networks:
+  argos_net:
+    driver: bridge
+  caddy_net:
+    external: true
+    name: analisis-cinematico_default
+
+volumes:
+  pgdata_prod:
