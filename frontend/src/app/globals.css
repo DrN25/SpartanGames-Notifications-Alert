@@ -31,6 +31,23 @@
   --cobalt-soft: #edf3fc;
   --cobalt-border: #c4d8f6;
 
+  /* Exclusive Warehouse / Hub Semantic Palette (distinct from green savings & gray borders) */
+  --hub-aqp: #c84b11;
+  --hub-aqp-solid: #b5400b;
+  --hub-aqp-ink: #9e3607;
+  --hub-aqp-soft: #fef2ec;
+  --hub-aqp-border: #f5c3a9;
+
+  --hub-lima: #1d5bd6;
+  --hub-lima-ink: #16449f;
+  --hub-lima-soft: #edf3fd;
+  --hub-lima-border: #bed3f7;
+
+  --hub-other: #7839c7;
+  --hub-other-ink: #5e28a3;
+  --hub-other-soft: #f5f0fd;
+  --hub-other-border: #d9c4f7;
+
   --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-exit: cubic-bezier(0.55, 0.055, 0.675, 0.19);
   --dur-press: 120ms;
@@ -137,11 +154,11 @@ body {
   animation: ledgerFadeIn var(--dur-enter) var(--ease-enter) both;
 }
 
-/* Stitch V3: Highlighted Emerald KPI Cell for primary Arequipa hub metric */
-.kpi-cell-emerald {
-  background-color: var(--emerald-signal);
+/* Highlighted Arequipa Local Hub KPI Cell (Terracota WCAG AA >= 5.5:1) */
+.kpi-cell-aqp {
+  background-color: var(--hub-aqp-solid);
   color: #ffffff;
-  border-color: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.16);
 }
 
 /* Stitch V3: Workstation horizontal comparison card hover */

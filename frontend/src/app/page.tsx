@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowUpRight,
+  BrainCircuit,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -29,6 +30,7 @@ import {
 import { ScoreBadge } from "@/components/ScoreBadge";
 import { ProductDetailModal } from "@/components/ProductDetailModal";
 import { SyncConfirmModal } from "@/components/SyncConfirmModal";
+import { PreferenceProfileModal } from "@/components/PreferenceProfileModal";
 import { PENDING_UI_ACTION_KEY, useWorkspace } from "@/components/AssistantDrawer";
 
 const PAGE_SIZE = 20;
@@ -44,6 +46,14 @@ const HUB_OPTIONS = [
   { value: "arequipa", label: "Solo Arequipa" },
   { value: "lima", label: "Solo Lima" },
   { value: "all", label: "Todo el país" },
+];
+
+const SORT_OPTIONS = [
+  { value: "recommended", label: "Para ti (Puntaje + Perfil)" },
+  { value: "deal_score", label: "Deal Score (Objetivo)" },
+  { value: "preference", label: "Mayor afinidad aprendida" },
+  { value: "stock_aqp", label: "Mayor stock Arequipa" },
+  { value: "price_asc", label: "Menor precio USD" },
 ];
 
 function MiniTrendSparkline({
@@ -162,12 +172,16 @@ export default function OpportunitiesPage() {
   const [hub, setHub] = useState("arequipa_lima");
   const [minScore, setMinScore] = useState(60);
   const [tier, setTier] = useState("all");
+  const [sortBy, setSortBy] = useState("recommended");
   const [priorityOnly, setPriorityOnly] = useState(false);
   const [unitOnly, setUnitOnly] = useState(false);
   const [inStockOnly, setInStockOnly] = useState(true);
   const [offset, setOffset] = useState(0);
 
   const [selectedListingId, setSelectedListingId] = useState<number | null>(null);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [profileConfidencePct, setProfileConfidencePct] = useState(0);
+  const lastTrackedFilterRef = useRef<string>("");
 
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -200,6 +214,7 @@ export default function OpportunitiesPage() {
         hub,
         min_score: minScore,
         tier,
+        sort_by: sortBy,
         priority_only: priorityOnly,
         unit_only: unitOnly,
         in_stock_only: inStockOnly,
@@ -208,6 +223,7 @@ export default function OpportunitiesPage() {
       });
       setDeals(res.items);
       setTotal(res.total);
+      setProfileConfidencePct(res.profile_confidence_pct ?? 0);
     } catch (err: unknown) {
       setNotice({
         kind: "err",
@@ -219,7 +235,7 @@ export default function OpportunitiesPage() {
     } finally {
       setLoading(false);
     }
-  }, [qDebounced, hub, minScore, tier, priorityOnly, unitOnly, inStockOnly, offset]);
+  }, [qDebounced, hub, minScore, tier, sortBy, priorityOnly, unitOnly, inStockOnly, offset]);
 
   useEffect(() => {
     void loadMetadata();
@@ -228,6 +244,36 @@ export default function OpportunitiesPage() {
   useEffect(() => {
     void loadDeals();
   }, [loadDeals]);
+
+  useEffect(() => {
+    const trimmed = qDebounced.trim();
+    const isDefault = trimmed.length < 2 && !priorityOnly && hub === "arequipa_lima";
+    if (isDefault) return;
+
+    const sig = JSON.stringify({ q: trimmed, hub, priorityOnly });
+    if (lastTrackedFilterRef.current === sig) return;
+    lastTrackedFilterRef.current = sig;
+
+    const t = window.setTimeout(() => {
+      void api
+        .trackInteraction({
+          event_type: "search_filter",
+          metadata: {
+            query: trimmed || undefined,
+            hub,
+            priority_only: priorityOnly,
+            tier,
+            min_score: minScore,
+          },
+        })
+        .then(() => {
+          window.dispatchEvent(new CustomEvent("argos:preference-updated"));
+        })
+        .catch(() => null);
+    }, 550);
+
+    return () => window.clearTimeout(t);
+  }, [qDebounced, hub, priorityOnly, tier, minScore]);
 
   const applyFilterPayload = useCallback((detail: Record<string, unknown>) => {
     if (typeof detail.query === "string") {
@@ -259,11 +305,15 @@ export default function OpportunitiesPage() {
       void loadDeals();
       void refreshUnread();
     };
+    const onPreferenceUpdated = () => {
+      void loadDeals();
+    };
 
     window.addEventListener("argos:open-listing", onOpenListing);
     window.addEventListener("argos:apply-filter", onApplyFilter);
     window.addEventListener("argos:open-sync", onOpenSync);
     window.addEventListener("argos:data-updated", onDataUpdated);
+    window.addEventListener("argos:preference-updated", onPreferenceUpdated);
 
     const pendingRaw = window.sessionStorage.getItem(PENDING_UI_ACTION_KEY);
     if (pendingRaw) {
@@ -288,6 +338,7 @@ export default function OpportunitiesPage() {
       window.removeEventListener("argos:apply-filter", onApplyFilter);
       window.removeEventListener("argos:open-sync", onOpenSync);
       window.removeEventListener("argos:data-updated", onDataUpdated);
+      window.removeEventListener("argos:preference-updated", onPreferenceUpdated);
     };
   }, [applyFilterPayload, loadDeals, loadMetadata, refreshUnread]);
 
@@ -370,6 +421,19 @@ export default function OpportunitiesPage() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setProfileModalOpen(true)}
+            title="Ver preferencias aprendidas por el sistema a partir de tus clics y lecturas"
+            className="btn-tactile inline-flex items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-well)]"
+          >
+            <BrainCircuit className="h-3.5 w-3.5 text-[#0f766e]" aria-hidden="true" />
+            <span>Perfil aprendido</span>
+            <span className="rounded bg-[#f0fdfa] border border-[#0f766e]/25 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#115e59] tabular-nums">
+              {profileConfidencePct}%
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => void handleOpenSyncModal()}
             title="Abrir confirmación, contador de cuota, cronómetro y opciones de re-análisis"
             className="btn-tactile inline-flex items-center gap-2 rounded-md bg-[var(--ink-primary)] px-4 py-2 text-xs font-medium text-white hover:bg-[#262d28]"
@@ -412,7 +476,7 @@ export default function OpportunitiesPage() {
         </div>
       )}
 
-      {/* Stitch V3 KPI Strip: Arequipa highlighted in Solid Forest Emerald */}
+      {/* Stitch V3 KPI Strip: Arequipa highlighted in Terracotta & Lima in Royal Cobalt */}
       <section aria-label="Resumen operativo" className="kpi-strip animate-ledger-in">
         <div className="kpi-cell">
           <div className="text-xs font-medium text-[var(--ink-muted)]">
@@ -440,24 +504,25 @@ export default function OpportunitiesPage() {
           </div>
         </div>
 
-        <div className="kpi-cell kpi-cell-emerald">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-white/90">
+        <div className="kpi-cell kpi-cell-aqp">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-white/95">
             <span className="inline-block h-2 w-2 rounded-full bg-white animate-live-dot" />
             <span>Stock en Arequipa</span>
           </div>
           <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-white">
             {stats ? stats.arequipa_in_stock.toLocaleString("es-PE") : "..."}
           </div>
-          <div className="mt-0.5 text-[11px] text-white/85">
+          <div className="mt-0.5 text-[11px] text-white/90">
             Entrega local sin flete externo
           </div>
         </div>
 
         <div className="kpi-cell">
-          <div className="text-xs font-medium text-[var(--ink-muted)]">
-            Stock en Lima
+          <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--hub-lima-ink)]">
+            <span className="inline-block h-2 w-2 rounded-full bg-[var(--hub-lima)]" />
+            <span>Stock en Lima</span>
           </div>
-          <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-[var(--ink-primary)]">
+          <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-[var(--hub-lima-ink)]">
             {stats ? stats.lima_in_stock.toLocaleString("es-PE") : "..."}
           </div>
           <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
@@ -567,6 +632,24 @@ export default function OpportunitiesPage() {
                 <option value="extended">Energía, redes e impresión</option>
                 <option value="software">Licencias y software</option>
                 <option value="accessories_other">Accesorios y varios</option>
+              </select>
+            </label>
+
+            <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)]">
+              <span>Orden:</span>
+              <select
+                value={sortBy}
+                onChange={(e) => {
+                  setSortBy(e.target.value);
+                  setOffset(0);
+                }}
+                className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
+              >
+                {SORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </label>
 
@@ -770,6 +853,21 @@ export default function OpportunitiesPage() {
                       <div className="hidden md:block">
                         <ScoreBadge score={item.deal_score} compact />
                       </div>
+                      {profileConfidencePct > 0 &&
+                        typeof item.preference_score === "number" &&
+                        item.preference_score >= 25 && (
+                          <span
+                            className="inline-flex items-center gap-1 rounded border border-[#0f766e]/25 bg-[#f0fdfa] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#115e59] tabular-nums"
+                            title={
+                              item.preference_reasons && item.preference_reasons.length > 0
+                                ? `Afinidad aprendida: ${item.preference_reasons.join(" · ")}`
+                                : "Afinidad aprendida por tu historial"
+                            }
+                          >
+                            <BrainCircuit className="h-3 w-3" aria-hidden="true" />
+                            <span>Afinidad {Math.round(item.preference_score)}%</span>
+                          </span>
+                        )}
                       {item.is_high_priority && (
                         <span className="inline-flex items-center gap-1 rounded border border-[var(--emerald-border)] bg-[var(--emerald-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--emerald-signal)]">
                           <Cpu className="h-3 w-3" aria-hidden="true" />
@@ -819,16 +917,17 @@ export default function OpportunitiesPage() {
                   <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-well)]/60 p-2.5 space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                       <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
-                        <span className="inline-flex items-center gap-1 font-semibold text-[var(--emerald-signal)]">
-                          <span className="h-2 w-2 rounded-full bg-[var(--emerald-signal)]" />
+                        <span className="inline-flex items-center gap-1 font-semibold text-[var(--hub-aqp-ink)]">
+                          <span className="h-2 w-2 rounded-full bg-[var(--hub-aqp)]" />
                           AQP: {item.stock_arequipa} u.
                         </span>
-                        <span className="inline-flex items-center gap-1 font-semibold text-[var(--cobalt-signal)]">
-                          <span className="h-2 w-2 rounded-full bg-[var(--cobalt-signal)]" />
+                        <span className="inline-flex items-center gap-1 font-semibold text-[var(--hub-lima-ink)]">
+                          <span className="h-2 w-2 rounded-full bg-[var(--hub-lima)]" />
                           Lima: {item.stock_lima} u.
                         </span>
                         {item.stock_other > 0 && (
-                          <span className="text-[var(--ink-muted)]">
+                          <span className="inline-flex items-center gap-1 font-semibold text-[var(--hub-other-ink)]">
+                            <span className="h-2 w-2 rounded-full bg-[var(--hub-other)]" />
                             Otras: {item.stock_other} u.
                           </span>
                         )}
@@ -842,21 +941,21 @@ export default function OpportunitiesPage() {
                       {aqpPct > 0 && (
                         <div
                           style={{ width: `${aqpPct}%` }}
-                          className="bg-[var(--emerald-signal)]"
+                          className="bg-[var(--hub-aqp)]"
                           title={`Arequipa: ${item.stock_arequipa} u.`}
                         />
                       )}
                       {limaPct > 0 && (
                         <div
                           style={{ width: `${limaPct}%` }}
-                          className="bg-[var(--cobalt-signal)]"
+                          className="bg-[var(--hub-lima)]"
                           title={`Lima: ${item.stock_lima} u.`}
                         />
                       )}
                       {otherPct > 0 && (
                         <div
                           style={{ width: `${otherPct}%` }}
-                          className="bg-[#9BA39D]"
+                          className="bg-[var(--hub-other)]"
                           title={`Otras sedes: ${item.stock_other} u.`}
                         />
                       )}
@@ -923,7 +1022,17 @@ export default function OpportunitiesPage() {
 
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        void api
+                          .trackInteraction({
+                            listing_id: item.id,
+                            event_type: "chat_ask",
+                            metadata: { source: "dashboard_card" },
+                          })
+                          .then(() => {
+                            window.dispatchEvent(new CustomEvent("argos:preference-updated"));
+                          })
+                          .catch(() => null);
                         askAboutSku({
                           listing_id: item.id,
                           dist_sku: item.dist_sku,
@@ -932,8 +1041,8 @@ export default function OpportunitiesPage() {
                           deal_score: item.deal_score,
                           stock_arequipa: item.stock_arequipa,
                           stock_lima: item.stock_lima,
-                        })
-                      }
+                        });
+                      }}
                       aria-label={`Consultar ${item.dist_sku} en asistente`}
                       title="Consultar en asistente IA"
                       className="btn-tactile rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 text-[var(--emerald-signal)] hover:bg-[var(--emerald-soft)]"
@@ -946,6 +1055,18 @@ export default function OpportunitiesPage() {
                         href={item.url}
                         target="_blank"
                         rel="noreferrer"
+                        onClick={() => {
+                          void api
+                            .trackInteraction({
+                              listing_id: item.id,
+                              event_type: "external_click",
+                              metadata: { source: "dashboard_card" },
+                            })
+                            .then(() => {
+                              window.dispatchEvent(new CustomEvent("argos:preference-updated"));
+                            })
+                            .catch(() => null);
+                        }}
                         aria-label={`Abrir ${item.dist_sku} en portal mayorista`}
                         title="Abrir en portal del mayorista"
                         className="btn-tactile rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
@@ -1005,6 +1126,18 @@ export default function OpportunitiesPage() {
         syncingMode={syncingMode}
         onClose={() => setSyncModalOpen(false)}
         onConfirmSync={handleConfirmDeltronSync}
+      />
+
+      <PreferenceProfileModal
+        open={profileModalOpen}
+        onClose={() => setProfileModalOpen(false)}
+        onSelectSku={(listingId) => {
+          setProfileModalOpen(false);
+          setSelectedListingId(listingId);
+        }}
+        onResetComplete={() => {
+          void loadDeals();
+        }}
       />
     </div>
   );

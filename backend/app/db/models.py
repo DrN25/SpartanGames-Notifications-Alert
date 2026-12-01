@@ -290,3 +290,67 @@ class ChatMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     session: Mapped["ChatSession"] = relationship(back_populates="messages")
+
+
+class UserInteractionEvent(Base):
+    """Append-only implicit feedback log (views, dwell time, live checks, clicks, searches)."""
+
+    __tablename__ = "user_interaction_events"
+    __table_args__ = (
+        Index("ix_user_event_profile_time", "profile_key", "created_at"),
+        Index("ix_user_event_listing", "listing_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    profile_key: Mapped[str] = mapped_column(String(64), default="default", nullable=False)
+    listing_id: Mapped[int | None] = mapped_column(ForeignKey("distributor_listings.id"), nullable=True)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    surface: Mapped[str] = mapped_column(String(32), default="opportunities", nullable=False)
+    dwell_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    weight: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    metadata_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    listing: Mapped["DistributorListing | None"] = relationship()
+
+
+class UserPreferenceFeature(Base):
+    """Time-decayed implicit affinity weights aggregated by hardware/market feature."""
+
+    __tablename__ = "user_preference_features"
+    __table_args__ = (
+        UniqueConstraint("profile_key", "feature_type", "feature_value", name="uq_pref_profile_feature"),
+        Index("ix_pref_profile_type", "profile_key", "feature_type"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    profile_key: Mapped[str] = mapped_column(String(64), default="default", nullable=False)
+    feature_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    feature_value: Mapped[str] = mapped_column(String(160), nullable=False)
+    raw_weight: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    decayed_weight: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    interaction_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_interacted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class UserProductAffinity(Base):
+    """Per-listing accumulated interaction counters and decayed user interest."""
+
+    __tablename__ = "user_product_affinity"
+    __table_args__ = (
+        UniqueConstraint("profile_key", "listing_id", name="uq_user_prod_affinity"),
+        Index("ix_user_prod_interest", "profile_key", "decayed_interest"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    profile_key: Mapped[str] = mapped_column(String(64), default="default", nullable=False)
+    listing_id: Mapped[int] = mapped_column(ForeignKey("distributor_listings.id"), nullable=False)
+    view_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    live_verify_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    external_click_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    chat_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_dwell_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    decayed_interest: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    last_interacted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    listing: Mapped["DistributorListing"] = relationship()

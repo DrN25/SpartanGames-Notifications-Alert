@@ -89,8 +89,8 @@ const WELCOME_MESSAGE: ChatMessageItem = {
 const QUICK_PROMPTS = [
   "Top RAM y Gráficas en Arequipa",
   "Ofertas unitarias destacadas (60+)",
+  "¿Qué preferencias aprendiste de mí?",
   "Estado de alertas y cuota Deltron",
-  "Comparar laptops Lenovo o ASUS",
 ];
 
 const TOOL_LABELS: Record<string, string> = {
@@ -104,6 +104,7 @@ const TOOL_LABELS: Record<string, string> = {
   toggle_or_update_alert_rule: "Edición de regla",
   recover_product_image: "Foto WebP",
   suggest_dashboard_filter: "Filtro en portada",
+  get_user_preference_profile: "Perfil aprendido",
 };
 
 function formatUsd(val: number | null | undefined): string {
@@ -703,6 +704,16 @@ function AssistantDrawer({
         })
       );
       setLiveUpdatedIds((prev) => ({ ...prev, [product.id]: true }));
+      void api
+        .trackInteraction({
+          listing_id: product.id,
+          event_type: "live_verify",
+          metadata: { source: "assistant_card" },
+        })
+        .then(() => {
+          window.dispatchEvent(new CustomEvent("argos:preference-updated"));
+        })
+        .catch(() => null);
       window.dispatchEvent(new CustomEvent("argos:data-updated"));
     } catch (err: unknown) {
       const msgText =
@@ -931,8 +942,8 @@ function AssistantDrawer({
             <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--emerald-signal)]" aria-hidden="true" />
             <span className="truncate">
               {openrouterStatus?.configured
-                ? "10 herramientas activas: búsqueda, en vivo, filtros UI y alertas."
-                : "Motor local con herramientas SQL activas."}
+                ? "11 herramientas activas: búsqueda, en vivo, perfil aprendido y alertas."
+                : "Motor local con herramientas SQL y aprendizaje activos."}
             </span>
           </div>
           <span className="shrink-0 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-primary)]">
@@ -1054,6 +1065,14 @@ function AssistantDrawer({
                               <div className="flex flex-wrap items-center justify-between gap-1">
                                 <div className="flex items-center gap-1 min-w-0">
                                   <ScoreBadge score={r.deal_score} compact />
+                                  {typeof r.preference_score === "number" && r.preference_score >= 25 && (
+                                    <span
+                                      className="rounded border border-[#0f766e]/25 bg-[#f0fdfa] px-1 py-0.2 font-mono text-[10px] font-semibold text-[#115e59] tabular-nums"
+                                      title="Afinidad aprendida por tu historial de navegación"
+                                    >
+                                      Afinidad {Math.round(r.preference_score)}%
+                                    </span>
+                                  )}
                                   {r.is_high_priority && (
                                     <span className="rounded border border-[var(--emerald-border)] bg-[var(--emerald-soft)] px-1 py-0.2 text-[10px] font-semibold text-[var(--emerald-signal)]">
                                       RAM/GPU
@@ -1091,7 +1110,13 @@ function AssistantDrawer({
                                   {r.part_number ? ` · ${r.part_number}` : ""}
                                 </span>
                                 <span className="tabular-nums text-[var(--ink-secondary)]">
-                                  AQP <strong className="text-[var(--emerald-signal)]">{r.stock_arequipa}</strong> · Lima <strong>{r.stock_lima}</strong>
+                                  <span className="text-[var(--hub-aqp-ink)]">
+                                    AQP <strong>{r.stock_arequipa}</strong>
+                                  </span>
+                                  {" · "}
+                                  <span className="text-[var(--hub-lima-ink)]">
+                                    Lima <strong>{r.stock_lima}</strong>
+                                  </span>
                                 </span>
                               </div>
                             </div>
@@ -1120,7 +1145,17 @@ function AssistantDrawer({
 
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                void api
+                                  .trackInteraction({
+                                    listing_id: r.id,
+                                    event_type: "chat_pin",
+                                    metadata: { source: "assistant_card" },
+                                  })
+                                  .then(() => {
+                                    window.dispatchEvent(new CustomEvent("argos:preference-updated"));
+                                  })
+                                  .catch(() => null);
                                 onSelectSku({
                                   listing_id: r.id,
                                   dist_sku: r.dist_sku,
@@ -1129,8 +1164,8 @@ function AssistantDrawer({
                                   deal_score: r.deal_score,
                                   stock_arequipa: r.stock_arequipa,
                                   stock_lima: r.stock_lima,
-                                })
-                              }
+                                });
+                              }}
                               className="btn-tactile inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                             >
                               <Pin className="h-3 w-3" aria-hidden="true" />
@@ -1142,6 +1177,18 @@ function AssistantDrawer({
                                 href={r.url}
                                 target="_blank"
                                 rel="noreferrer"
+                                onClick={() => {
+                                  void api
+                                    .trackInteraction({
+                                      listing_id: r.id,
+                                      event_type: "external_click",
+                                      metadata: { source: "assistant_card" },
+                                    })
+                                    .then(() => {
+                                      window.dispatchEvent(new CustomEvent("argos:preference-updated"));
+                                    })
+                                    .catch(() => null);
+                                }}
                                 className="btn-tactile ml-auto inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                               >
                                 <span>Portal</span>

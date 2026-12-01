@@ -21,6 +21,7 @@ from app.db.models import (
     SentAlert,
 )
 from app.intelligence.categories import is_high_priority_hardware
+from app.intelligence.preferences import get_user_profile_summary
 from app.intelligence.scorer import HistoricalStats, compute_deal_score, compute_effective_price
 from app.services.image_pipeline import (
     is_placeholder_image_url,
@@ -280,6 +281,17 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "label": {"type": "string", "description": "Texto corto del botón de acción en la UI."},
                 },
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_user_preference_profile",
+            "description": (
+                "Consulta el perfil de preferencias aprendido automáticamente a partir de los clics, vistas "
+                "y búsquedas del usuario (categorías, marcas, specs, rango de precio, sede preferida y confianza)."
+            ),
+            "parameters": {"type": "object", "properties": {}},
         },
     },
 ]
@@ -848,6 +860,9 @@ def execute_tool_call(
             return run_recover_product_image(db, RecoverImageArgs(**parsed_args))
         if name == "suggest_dashboard_filter":
             return run_suggest_dashboard_filter(SuggestDashboardFilterArgs(**parsed_args))
+        if name == "get_user_preference_profile":
+            EmptyArgs(**parsed_args)
+            return get_user_profile_summary(db), [], []
         return {"error": f"Herramienta desconocida: {name}"}, [], []
     except ValidationError as exc:
         return {"error": f"Parámetros inválidos para {name}: {exc.errors()}"}, [], []

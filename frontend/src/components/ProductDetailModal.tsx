@@ -46,15 +46,15 @@ const PROMO_TYPE_LABELS: Record<string, string> = {
   BUNDLE_COMBO: "Combo / paquete",
 };
 
-function classifyWarehouseEta(name: string): { hub: string; eta: string; tone: "emerald" | "cobalt" | "neutral" } {
+function classifyWarehouseEta(name: string): { hub: string; eta: string; tone: "aqp" | "lima" | "other" } {
   const upper = name.toUpperCase();
   if (upper.includes("AREQUIPA")) {
-    return { hub: "Arequipa", eta: "Retiro inmediato / <3h", tone: "emerald" };
+    return { hub: "Arequipa", eta: "Retiro inmediato / <3h", tone: "aqp" };
   }
   if (upper.includes("LIMA")) {
-    return { hub: "Lima", eta: "Tránsito terrestre 36–48h", tone: "cobalt" };
+    return { hub: "Lima", eta: "Tránsito terrestre 36–48h", tone: "lima" };
   }
-  return { hub: "Provincia", eta: "Sede regional 48–72h", tone: "neutral" };
+  return { hub: "Provincia", eta: "Sede regional 48–72h", tone: "other" };
 }
 
 export function ProductDetailModal({
@@ -81,6 +81,8 @@ export function ProductDetailModal({
   const open = listingId !== null;
   const backdropRef = useRef<HTMLDivElement>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
+  const openedAtRef = useRef<number | null>(null);
+  const trackedViewIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (backdropRef.current) {
@@ -98,7 +100,30 @@ export function ProductDetailModal({
     }
   }, [open]);
 
+  function flushDwellMetric() {
+    if (renderedId && openedAtRef.current !== null) {
+      const dwellSec = (Date.now() - openedAtRef.current) / 1000;
+      openedAtRef.current = null;
+      if (dwellSec >= 3) {
+        void api
+          .trackInteraction(
+            {
+              event_type: "dwell_detail",
+              listing_id: renderedId,
+              dwell_seconds: Math.round(dwellSec * 10) / 10,
+              surface: "modal",
+            },
+            true
+          )
+          .then(() => {
+            window.dispatchEvent(new CustomEvent("argos:preference-updated"));
+          });
+      }
+    }
+  }
+
   function handleSafeClose() {
+    flushDwellMetric();
     if (
       backdropRef.current &&
       document.activeElement instanceof HTMLElement &&
@@ -114,6 +139,8 @@ export function ProductDetailModal({
       setRenderedId(listingId);
       setActiveTab("summary");
       setScoreBreakdownOpen(false);
+    } else {
+      trackedViewIdRef.current = null;
     }
   }, [listingId]);
 
@@ -121,9 +148,24 @@ export function ProductDetailModal({
     if (!renderedId || !open) return;
     setLoading(true);
     setLiveResult(null);
+    openedAtRef.current = Date.now();
     api
       .getListingDetail(renderedId)
-      .then((res) => setData(res))
+      .then((res) => {
+        setData(res);
+        if (trackedViewIdRef.current !== renderedId) {
+          trackedViewIdRef.current = renderedId;
+          void api
+            .trackInteraction({
+              event_type: "view_detail",
+              listing_id: renderedId,
+              surface: "modal",
+            })
+            .then(() => {
+              window.dispatchEvent(new CustomEvent("argos:preference-updated"));
+            });
+        }
+      })
       .catch((err) => {
         setLiveResult(
           err instanceof Error ? err.message : "Error cargando detalle del SKU"
@@ -148,6 +190,13 @@ export function ProductDetailModal({
     setLiveResult(null);
     try {
       await api.refreshLiveSku(renderedId);
+      void api
+        .trackInteraction({
+          event_type: "live_verify",
+          listing_id: renderedId,
+          surface: "modal",
+        })
+        .then(() => window.dispatchEvent(new CustomEvent("argos:preference-updated")));
       const updated = await api.getListingDetail(renderedId);
       setData(updated);
       setLiveResult("Precio y stock verificados en vivo y guardados en el histórico.");
@@ -168,6 +217,13 @@ export function ProductDetailModal({
     try {
       const res = await api.fetchSingleImage(renderedId, true);
       if (res.status === "cached") {
+        void api
+          .trackInteraction({
+            event_type: "image_fetch",
+            listing_id: renderedId,
+            surface: "modal",
+          })
+          .then(() => window.dispatchEvent(new CustomEvent("argos:preference-updated")));
         const updated = await api.getListingDetail(renderedId);
         setData(updated);
         setLiveResult(
@@ -240,6 +296,14 @@ export function ProductDetailModal({
                 </span>
               )}
               {item && <ScoreBadge score={item.deal_score} />}
+              {item && (item.preference_score ?? 0) >= 25 && (
+                <span
+                  title={(item.preference_reasons || []).join(" · ") || "Coincide con tus búsquedas recientes"}
+                  className="rounded border border-[var(--hub-lima-border)] bg-[var(--hub-lima-soft)] px-2 py-0.5 font-mono font-semibold text-[var(--hub-lima-ink)]"
+                >
+                  Afinidad {item.preference_score}%
+                </span>
+              )}
             </div>
             <h2 className="mt-2 text-base sm:text-lg font-bold leading-snug text-[var(--ink-primary)]">
               {item?.title || "Cargando ficha técnica..."}
@@ -406,6 +470,15 @@ export function ProductDetailModal({
                         href={item.url}
                         target="_blank"
                         rel="noreferrer"
+                        onClick={() => {
+                          void api
+                            .trackInteraction({
+                              event_type: "external_click",
+                              listing_id: item.id,
+                              surface: "modal",
+                            })
+                            .then(() => window.dispatchEvent(new CustomEvent("argos:preference-updated")));
+                        }}
                         className="btn-tactile inline-flex items-center justify-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]"
                       >
                         <span>Abrir ficha</span>
@@ -452,7 +525,17 @@ export function ProductDetailModal({
                     type="button"
                     role="tab"
                     aria-selected={activeTab === "warehouses"}
-                    onClick={() => setActiveTab("warehouses")}
+                    onClick={() => {
+                      setActiveTab("warehouses");
+                      if (item) {
+                        void api.trackInteraction({
+                          event_type: "tab_switch",
+                          listing_id: item.id,
+                          surface: "modal",
+                          metadata: { tab: "warehouses" },
+                        });
+                      }
+                    }}
                     className={`btn-tactile inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                       activeTab === "warehouses"
                         ? "bg-[var(--ink-primary)] text-white"
@@ -467,7 +550,17 @@ export function ProductDetailModal({
                     type="button"
                     role="tab"
                     aria-selected={activeTab === "history"}
-                    onClick={() => setActiveTab("history")}
+                    onClick={() => {
+                      setActiveTab("history");
+                      if (item) {
+                        void api.trackInteraction({
+                          event_type: "tab_switch",
+                          listing_id: item.id,
+                          surface: "modal",
+                          metadata: { tab: "history" },
+                        });
+                      }
+                    }}
                     className={`btn-tactile inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                       activeTab === "history"
                         ? "bg-[var(--ink-primary)] text-white"
@@ -567,30 +660,32 @@ export function ProductDetailModal({
                       </div>
 
                       <div className="mt-3 grid grid-cols-3 gap-2.5">
-                        <div className="rounded-md border border-[var(--emerald-border)] bg-[var(--emerald-soft)] p-2.5">
-                          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--emerald-signal)]">
-                            <span className="inline-block h-2 w-2 rounded-full bg-[var(--emerald-signal)] animate-live-dot" />
+                        <div className="rounded-md border border-[var(--hub-aqp-border)] bg-[var(--hub-aqp-soft)] p-2.5">
+                          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--hub-aqp-ink)]">
+                            <span className="inline-block h-2 w-2 rounded-full bg-[var(--hub-aqp)] animate-live-dot" />
                             <span>Arequipa</span>
                           </div>
-                          <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-[var(--emerald-signal)]">
+                          <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-[var(--hub-aqp-ink)]">
                             {item.stock_arequipa} u.
                           </div>
                         </div>
 
-                        <div className="rounded-md border border-[var(--cobalt-border)] bg-[var(--cobalt-soft)] p-2.5">
-                          <div className="text-[11px] font-medium text-[var(--cobalt-signal)]">
-                            Lima central
+                        <div className="rounded-md border border-[var(--hub-lima-border)] bg-[var(--hub-lima-soft)] p-2.5">
+                          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--hub-lima-ink)]">
+                            <span className="inline-block h-2 w-2 rounded-full bg-[var(--hub-lima)]" />
+                            <span>Lima central</span>
                           </div>
-                          <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-[var(--cobalt-signal)]">
+                          <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-[var(--hub-lima-ink)]">
                             {item.stock_lima} u.
                           </div>
                         </div>
 
-                        <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)] p-2.5">
-                          <div className="text-[11px] font-medium text-[var(--ink-muted)]">
-                            Otras sedes
+                        <div className="rounded-md border border-[var(--hub-other-border)] bg-[var(--hub-other-soft)] p-2.5">
+                          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--hub-other-ink)]">
+                            <span className="inline-block h-2 w-2 rounded-full bg-[var(--hub-other)]" />
+                            <span>Otras sedes</span>
                           </div>
-                          <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-[var(--ink-primary)]">
+                          <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-[var(--hub-other-ink)]">
                             {item.stock_other} u.
                           </div>
                         </div>
@@ -674,36 +769,36 @@ export function ProductDetailModal({
                           <div
                             style={{ width: `${aqpPct}%` }}
                             title={`Arequipa: ${item.stock_arequipa} u. (${aqpPct}%)`}
-                            className="bg-[var(--emerald-signal)] transition-all duration-300"
+                            className="bg-[var(--hub-aqp)] transition-all duration-300"
                           />
                         )}
                         {limaPct > 0 && (
                           <div
                             style={{ width: `${limaPct}%` }}
                             title={`Lima: ${item.stock_lima} u. (${limaPct}%)`}
-                            className="bg-[var(--cobalt-signal)] transition-all duration-300"
+                            className="bg-[var(--hub-lima)] transition-all duration-300"
                           />
                         )}
                         {otherPct > 0 && (
                           <div
                             style={{ width: `${otherPct}%` }}
                             title={`Otras sedes: ${item.stock_other} u. (${otherPct}%)`}
-                            className="bg-[#9BA39D] transition-all duration-300"
+                            className="bg-[var(--hub-other)] transition-all duration-300"
                           />
                         )}
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
-                        <span className="inline-flex items-center gap-1.5 text-[var(--emerald-signal)]">
-                          <span className="h-2 w-2 rounded-full bg-[var(--emerald-signal)]" />
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--hub-aqp-ink)]">
+                          <span className="h-2 w-2 rounded-full bg-[var(--hub-aqp)]" />
                           Arequipa: {item.stock_arequipa} u. ({aqpPct}%)
                         </span>
-                        <span className="inline-flex items-center gap-1.5 text-[var(--cobalt-signal)]">
-                          <span className="h-2 w-2 rounded-full bg-[var(--cobalt-signal)]" />
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--hub-lima-ink)]">
+                          <span className="h-2 w-2 rounded-full bg-[var(--hub-lima)]" />
                           Lima: {item.stock_lima} u. ({limaPct}%)
                         </span>
-                        <span className="inline-flex items-center gap-1.5 text-[var(--ink-muted)]">
-                          <span className="h-2 w-2 rounded-full bg-[#9BA39D]" />
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--hub-other-ink)]">
+                          <span className="h-2 w-2 rounded-full bg-[var(--hub-other)]" />
                           Provincia: {item.stock_other} u. ({otherPct}%)
                         </span>
                       </div>
@@ -732,11 +827,11 @@ export function ProductDetailModal({
                                   <td className="px-4 py-2.5">
                                     <span
                                       className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-                                        meta.tone === "emerald"
-                                          ? "border border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald-signal)]"
-                                          : meta.tone === "cobalt"
-                                            ? "border border-[var(--cobalt-border)] bg-[var(--cobalt-soft)] text-[var(--cobalt-signal)]"
-                                            : "border border-[var(--border-subtle)] bg-[var(--bg-well)] text-[var(--ink-secondary)]"
+                                        meta.tone === "aqp"
+                                          ? "border border-[var(--hub-aqp-border)] bg-[var(--hub-aqp-soft)] text-[var(--hub-aqp-ink)]"
+                                          : meta.tone === "lima"
+                                            ? "border border-[var(--hub-lima-border)] bg-[var(--hub-lima-soft)] text-[var(--hub-lima-ink)]"
+                                            : "border border-[var(--hub-other-border)] bg-[var(--hub-other-soft)] text-[var(--hub-other-ink)]"
                                       }`}
                                     >
                                       {meta.hub}

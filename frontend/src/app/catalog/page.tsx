@@ -345,7 +345,7 @@ export default function CatalogPage() {
                       <span
                         className={
                           item.stock_arequipa > 0
-                            ? "font-semibold text-[var(--emerald-signal)]"
+                            ? "inline-block rounded border border-[var(--hub-aqp-border)] bg-[var(--hub-aqp-soft)] px-1.5 py-0.5 font-semibold text-[var(--hub-aqp-ink)]"
                             : "text-[var(--ink-muted)]"
                         }
                       >
@@ -353,8 +353,16 @@ export default function CatalogPage() {
                       </span>
                     </td>
 
-                    <td className="px-4 py-3 align-top text-right font-mono tabular-nums text-[var(--ink-secondary)]">
-                      {item.stock_lima}
+                    <td className="px-4 py-3 align-top text-right font-mono tabular-nums">
+                      <span
+                        className={
+                          item.stock_lima > 0
+                            ? "inline-block rounded border border-[var(--hub-lima-border)] bg-[var(--hub-lima-soft)] px-1.5 py-0.5 font-semibold text-[var(--hub-lima-ink)]"
+                            : "text-[var(--ink-muted)]"
+                        }
+                      >
+                        {item.stock_lima}
+                      </span>
                     </td>
 
                     <td className="px-4 py-3 align-top text-right">
@@ -428,8 +436,18 @@ export default function CatalogPage() {
                 <span className="font-mono font-bold tabular-nums text-[var(--ink-primary)]">
                   {item.effective_price !== null ? `$${item.effective_price.toFixed(2)}` : "S/D"}
                 </span>
-                <span className="font-mono tabular-nums text-[var(--ink-secondary)]">
-                  AQP {item.stock_arequipa} · LIM {item.stock_lima}
+                <span className="font-mono tabular-nums text-xs flex items-center gap-2">
+                  <span className="font-semibold text-[var(--hub-aqp-ink)]">
+                    AQP {item.stock_arequipa}
+                  </span>
+                  <span className="font-semibold text-[var(--hub-lima-ink)]">
+                    LIM {item.stock_lima}
+                  </span>
+                  {item.stock_other > 0 && (
+                    <span className="font-semibold text-[var(--hub-other-ink)]">
+                      OTR {item.stock_other}
+                    </span>
+                  )}
                 </span>
               </div>
             </button>

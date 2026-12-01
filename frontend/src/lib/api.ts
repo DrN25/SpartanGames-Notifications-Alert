@@ -52,12 +52,57 @@ export interface DealItem {
   warehouses: Array<{ almacen_id: string; almacen_name: string; cantidad: number; hay_mas?: boolean }>;
   transit: Array<{ fecha_llegada_estimada: string; disponible: number }>;
   deal_score: number;
+  preference_score?: number;
+  recommended_score?: number;
+  preference_reasons?: string[];
+  user_views?: number;
   score_breakdown: ScoreBreakdown;
   synced_at: string | null;
   competitor: CompetitorOffer | null;
   price_trend?: number[];
   stock_trend?: number[];
   aqp_trend?: number[];
+}
+
+export interface PreferenceFeatureStat {
+  name: string;
+  weight: number;
+  share_pct: number;
+}
+
+export interface PreferenceProfileSummary {
+  profile_key: string;
+  total_events: number;
+  effective_interactions: number;
+  confidence_pct: number;
+  preferred_hub: string | null;
+  top_categories: PreferenceFeatureStat[];
+  top_brands: PreferenceFeatureStat[];
+  top_keywords: PreferenceFeatureStat[];
+  top_price_bands: PreferenceFeatureStat[];
+  top_watched_products: Array<{
+    listing_id: number;
+    dist_sku: string;
+    title: string;
+    effective_price: number | null;
+    deal_score: number;
+    view_count: number;
+    live_verify_count: number;
+    external_click_count: number;
+    total_dwell_seconds: number;
+    decayed_interest: number;
+  }>;
+  recent_events: Array<{
+    id: number;
+    event_type: string;
+    surface: string;
+    dwell_seconds: number;
+    weight: number;
+    listing_id: number | null;
+    dist_sku: string | null;
+    title: string | null;
+    created_at: string;
+  }>;
 }
 
 export interface DashboardStats {
@@ -194,6 +239,8 @@ export interface ChatProductItem {
   stock_lima: number;
   stock_total: number;
   deal_score: number;
+  preference_score?: number;
+  recommended_score?: number;
   url: string | null;
   image_url: string | null;
   local_image_url: string | null;
@@ -246,14 +293,18 @@ export const api = {
     Object.entries(params).forEach(([k, v]) => {
       if (v !== "" && v !== undefined && v !== null) sp.set(k, String(v));
     });
-    return apiFetch<{ total: number; items: DealItem[] }>(`/api/deals?${sp.toString()}`);
+    return apiFetch<{ total: number; profile_confidence_pct?: number; items: DealItem[] }>(
+      `/api/deals?${sp.toString()}`
+    );
   },
   searchCatalog: (params: Record<string, string | number | boolean>) => {
     const sp = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== "" && v !== undefined && v !== null) sp.set(k, String(v));
     });
-    return apiFetch<{ total: number; items: DealItem[] }>(`/api/catalog?${sp.toString()}`);
+    return apiFetch<{ total: number; profile_confidence_pct?: number; items: DealItem[] }>(
+      `/api/catalog?${sp.toString()}`
+    );
   },
   getListingDetail: (id: number) =>
     apiFetch<{
@@ -341,4 +392,34 @@ export const api = {
       size_bytes: number | null;
       error_message: string | null;
     }>(`/api/images/fetch/${listingId}?force=${force}`, { method: "POST" }),
+  trackInteraction: (
+    payload: {
+      event_type:
+        | "view_detail"
+        | "tab_switch"
+        | "dwell_detail"
+        | "image_fetch"
+        | "chat_pin"
+        | "chat_ask"
+        | "live_verify"
+        | "external_click"
+        | "search_filter";
+      listing_id?: number | null;
+      dwell_seconds?: number;
+      surface?: string;
+      metadata?: Record<string, unknown>;
+    },
+    keepalive = false
+  ) =>
+    fetch("/api/preferences/track", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      keepalive,
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null),
+  getPreferenceProfile: () => apiFetch<PreferenceProfileSummary>("/api/preferences/profile"),
+  resetPreferenceProfile: () =>
+    apiFetch<{ ok: boolean }>("/api/preferences/profile", { method: "DELETE" }),
 };

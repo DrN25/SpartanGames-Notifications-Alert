@@ -7,6 +7,11 @@ from sqlalchemy.orm import Session
 from app.db.models import Distributor, DistributorListing, MasterProduct, PriceSnapshot, ProductImage
 from app.db.session import get_db
 from app.intelligence.categories import HIGH_PRIORITY_CATEGORIES, is_high_priority_hardware
+from app.intelligence.preferences import (
+    LoadedPreferenceModel,
+    load_preference_model,
+    score_listing_for_user,
+)
 from app.services.image_pipeline import is_placeholder_image_url
 
 router = APIRouter(prefix="/api/deals", tags=["deals"])
@@ -57,6 +62,7 @@ def _serialize_listing(
     competitor: dict | None = None,
     cached_img: ProductImage | None = None,
     sparklines: dict | None = None,
+    pref_info: dict | None = None,
 ) -> dict:
     local_image_url = (
         f"/api/images/file/{cached_img.local_filename}"
@@ -67,6 +73,7 @@ def _serialize_listing(
     high_prio = bool((listing.latest_score_breakdown or {}).get("high_priority")) or is_high_priority_hardware(
         listing.category_name, listing.title
     )
+    pref = pref_info or {}
     return {
         "id": listing.id,
         "distributor": dist_code,
@@ -100,6 +107,10 @@ def _serialize_listing(
         "warehouses": listing.latest_warehouses_json or [],
         "transit": listing.latest_transit_json or [],
         "deal_score": listing.latest_deal_score,
+        "preference_score": pref.get("preference_score", 0),
+        "recommended_score": pref.get("recommended_score", listing.latest_deal_score),
+        "preference_reasons": pref.get("reasons", []),
+        "user_views": pref.get("user_views", 0),
         "score_breakdown": listing.latest_score_breakdown or {},
         "synced_at": listing.latest_synced_at.isoformat() if listing.latest_synced_at else None,
         "competitor": competitor,
@@ -118,12 +129,13 @@ def list_deals(
     in_stock_only: bool = Query(default=True),
     tier: str = Query(default="all", pattern="^(all|core|extended|software|accessories_other)$"),
     category: str | None = Query(default=None),
+    sort_by: str = Query(default="deal_score", pattern="^(deal_score|recommended|preference|stock_aqp|price_asc)$"),
     q: str | None = Query(default=None),
     limit: int = Query(default=60, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Return ranked deal opportunities filtered by score, logistics hub, promo type, and tier."""
+    """Return ranked deal opportunities filtered by score, hub, priority, and learned user preferences."""
     stmt = (
         select(DistributorListing, Distributor.code)
         .join(Distributor, Distributor.id == DistributorListing.distributor_id)
@@ -156,12 +168,49 @@ def list_deals(
             | DistributorListing.brand_raw.ilike(like)
         )
 
-    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    rows = db.execute(
-        stmt.order_by(desc(DistributorListing.latest_deal_score), desc(DistributorListing.latest_stock_arequipa))
-        .limit(limit)
-        .offset(offset)
-    ).all()
+    pref_model: LoadedPreferenceModel = load_preference_model(db)
+    pref_map: dict[int, dict] = {}
+
+    if sort_by in ("recommended", "preference") and pref_model.confidence > 0:
+        all_rows = db.execute(stmt).all()
+        total = len(all_rows)
+        scored_rows: list[tuple[DistributorListing, str, dict]] = []
+        for listing, dcode in all_rows:
+            pinfo = score_listing_for_user(listing, pref_model)
+            pref_map[listing.id] = pinfo
+            scored_rows.append((listing, dcode, pinfo))
+
+        if sort_by == "preference":
+            scored_rows.sort(
+                key=lambda tup: (
+                    tup[2]["preference_score"],
+                    tup[0].latest_deal_score,
+                    tup[0].latest_stock_arequipa,
+                ),
+                reverse=True,
+            )
+        else:
+            scored_rows.sort(
+                key=lambda tup: (
+                    tup[2]["recommended_score"],
+                    tup[2]["preference_score"],
+                    tup[0].latest_deal_score,
+                    tup[0].latest_stock_arequipa,
+                ),
+                reverse=True,
+            )
+        rows = [(l, d) for l, d, _ in scored_rows[offset : offset + limit]]
+    else:
+        total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+        if sort_by == "stock_aqp":
+            order_cols = (desc(DistributorListing.latest_stock_arequipa), desc(DistributorListing.latest_deal_score))
+        elif sort_by == "price_asc":
+            order_cols = (asc(DistributorListing.latest_effective_price), desc(DistributorListing.latest_deal_score))
+        else:
+            order_cols = (desc(DistributorListing.latest_deal_score), desc(DistributorListing.latest_stock_arequipa))
+        rows = db.execute(stmt.order_by(*order_cols).limit(limit).offset(offset)).all()
+        for listing, _ in rows:
+            pref_map[listing.id] = score_listing_for_user(listing, pref_model)
 
     master_ids = [l.master_product_id for l, _ in rows if l.master_product_id]
     comp_map: dict[int, list[dict]] = {}
@@ -200,10 +249,15 @@ def list_deals(
                 competitor,
                 img_map.get(listing.id),
                 spark_map.get(listing.id),
+                pref_map.get(listing.id),
             )
         )
 
-    return {"total": total, "items": items}
+    return {
+        "total": total,
+        "profile_confidence_pct": round(pref_model.confidence * 100),
+        "items": items,
+    }
 
 
 @router.get("/stats")

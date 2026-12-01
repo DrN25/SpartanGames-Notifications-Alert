@@ -13,6 +13,7 @@ from app.api.routes_catalog import router as catalog_router
 from app.api.routes_chat import router as chat_router
 from app.api.routes_deals import router as deals_router
 from app.api.routes_images import router as images_router
+from app.api.routes_preferences import router as preferences_router
 from app.api.routes_sync import router as sync_router
 from app.config import get_settings
 from app.db.session import SessionLocal, init_db
@@ -89,6 +90,7 @@ def create_app() -> FastAPI:
     app.include_router(alerts_router)
     app.include_router(chat_router)
     app.include_router(images_router)
+    app.include_router(preferences_router)
 
     @app.get("/health")
     def health() -> dict:

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db.models import ChatMessage, ChatSession
+from app.intelligence.preferences import get_user_profile_summary, record_user_interaction
 from app.services.chat_tools import (
     CompareProductsArgs,
     ProductDetailArgs,
@@ -43,6 +44,7 @@ Reglas clave de negocio y formato:
 4. Acciones reales disponibles (úsalo con criterio):
    - **REGLA OBLIGATORIA:** Ante cualquier consulta sobre productos, precios, stock u ofertas (ej. "Top RAM y Gráficas en Arequipa"), **SIEMPRE** ejecuta primero `search_deals`, `compare_products` o `get_product_detail` para obtener cifras reales y mostrar las tarjetas en pantalla. NUNCA respondas solo con `suggest_dashboard_filter`.
    - Usa `verify_product_live` cuando pidan consultar precio/stock **ahora mismo / en vivo** de un SKU puntual (no consume cupo de `/api/catalogo`).
+   - Usa `get_user_preference_profile` si preguntan qué preferencias aprendió el sistema o piden recomendaciones según su historial de interés.
    - Usa `get_alerts_and_rules` / `toggle_or_update_alert_rule` para consultar o ajustar alertas configuradas.
    - Usa `suggest_dashboard_filter` únicamente como apoyo extra si piden explícitamente filtrar la vista principal.
 5. **Regla estricta de presentación (MUY IMPORTANTE):**
@@ -175,6 +177,7 @@ def _build_local_fallback_reply(
 
     is_quota_intent = any(k in lower for k in ("cuota", "límite", "limite", "cron", "sincron", "horario"))
     is_alerts_intent = any(k in lower for k in ("alerta", "regla", "whatsapp", "umbral", "notific"))
+    is_preference_intent = any(k in lower for k in ("preferenc", "perfil", "aprendiste", "aprendido", "afinidad", "gustos", "recomiendame", "recomiéndame"))
     is_live_intent = any(k in lower for k in ("en vivo", "tiempo real", "verifica hoy", "verificar precio"))
     is_summary_intent = any(k in lower for k in ("resumen", "estad", "cuánto", "cuanto", "inventario"))
     is_search_intent = any(k in lower for k in ("top ", "ofertas", "buscar", "busca ", "compar", "ram", "grafic", "gráfic", "gpu", "video", "rtx", "ddr"))
@@ -185,6 +188,7 @@ def _build_local_fallback_reply(
             context_listing_id is not None
             and not is_quota_intent
             and not is_alerts_intent
+            and not is_preference_intent
             and not is_summary_intent
             and not is_search_intent
             and any(k in lower for k in ("analizar", "este", "esta", "detalle", "ficha", "precio", "stock", "conviene", "vivo"))
@@ -268,6 +272,33 @@ def _build_local_fallback_reply(
             + ("\n".join(rules_lines) if rules_lines else "- Sin reglas configuradas.")
         )
         return reply, used_tools, [], actions
+
+    if is_preference_intent:
+        prof = get_user_profile_summary(db)
+        used_tools.append("get_user_preference_profile")
+        if prof["total_events"] == 0:
+            reply = (
+                "Aún no tengo suficientes señales registradas (confianza **0%**).\n"
+                "- Abre fichas de productos, consulta stock **en vivo**, cambia pestañas o usa filtros de búsqueda.\n"
+                "- A partir de esos clics y tiempo de lectura aprenderé automáticamente tus marcas, specs y almacén preferido."
+            )
+            return reply, used_tools, [], actions
+
+        cats = ", ".join(c["name"] for c in prof["top_categories"][:3]) or "varias"
+        brands = ", ".join(b["name"] for b in prof["top_brands"][:3]) or "varias"
+        kws = ", ".join(k["name"] for k in prof["top_keywords"][:4]) or "ninguna dominante"
+        lines = [
+            f"Perfil de preferencias aprendido (confianza **{prof['confidence_pct']}%**, **{prof['total_events']}** interacciones reales):",
+            f"- Categorías dominantes: **{cats}**.",
+            f"- Marcas preferidas: **{brands}** · Specs clave: `{kws}`.",
+            f"- Almacén principal: **{prof['preferred_hub'] or 'sin definir'}**.",
+        ]
+        if prof["top_watched_products"]:
+            top_w = prof["top_watched_products"][0]
+            lines.append(
+                f"- Producto más consultado: `{top_w['dist_sku']}` (**{top_w['view_count']}** vistas, **{top_w['total_dwell_seconds']}s** lectura)."
+            )
+        return "\n".join(lines), used_tools, [], actions
 
     if is_summary_intent:
         summary, items = run_get_inventory_summary(db)
@@ -477,6 +508,15 @@ async def process_chat_turn(
     )
     db.add(user_row)
     db.flush()
+
+    if context_listing_id is not None:
+        record_user_interaction(
+            db,
+            event_type="chat_ask",
+            listing_id=context_listing_id,
+            surface="assistant",
+            metadata={"query": message.strip()[:120]},
+        )
 
     mode = "openrouter"
     model_used = settings.openrouter_model

@@ -8,6 +8,7 @@ from app.api.routes_deals import _serialize_listing, load_cached_images_map, loa
 from app.db.models import Distributor, DistributorListing, PriceSnapshot
 from app.db.session import get_db
 from app.intelligence.categories import HIGH_PRIORITY_CATEGORIES
+from app.intelligence.preferences import load_preference_model, score_listing_for_user
 
 router = APIRouter(prefix="/api/catalog", tags=["catalog"])
 
@@ -58,14 +59,17 @@ def search_catalog(
     listing_ids = [l.id for l, _ in rows]
     img_map = load_cached_images_map(db, listing_ids)
     spark_map = load_sparklines_map(db, listing_ids)
+    pref_model = load_preference_model(db)
     return {
         "total": total,
+        "profile_confidence_pct": round(pref_model.confidence * 100),
         "items": [
             _serialize_listing(
                 l,
                 dcode,
                 cached_img=img_map.get(l.id),
                 sparklines=spark_map.get(l.id),
+                pref_info=score_listing_for_user(l, pref_model),
             )
             for l, dcode in rows
         ],
@@ -102,6 +106,8 @@ def get_listing_detail(listing_id: int, db: Session = Depends(get_db)) -> dict:
 
     img_map = load_cached_images_map(db, [listing.id] + [p["id"] for p in peers])
     spark_map = load_sparklines_map(db, [listing.id])
+    pref_model = load_preference_model(db)
+    pref_info = score_listing_for_user(listing, pref_model)
 
     totals = [s.stock_total for s in snapshots]
     aqps = [s.stock_arequipa for s in snapshots]
@@ -137,6 +143,7 @@ def get_listing_detail(listing_id: int, db: Session = Depends(get_db)) -> dict:
             dcode,
             cached_img=img_map.get(listing.id),
             sparklines=spark_map.get(listing.id),
+            pref_info=pref_info,
         ),
         "history": [
             {

@@ -53,6 +53,8 @@ export function StockHistoryChart({ history, summary }: StockHistoryChartProps) 
         ? latest.stock_arequipa - prev.stock_arequipa
         : null;
 
+  const hasOther = history.some((h) => (h.stock_other ?? 0) > 0);
+
   if (history.length === 1) {
     const point = history[0];
     return (
@@ -65,19 +67,27 @@ export function StockHistoryChart({ history, summary }: StockHistoryChartProps) 
             Capturado el {formatAxisStamp(point.captured_at, true)}. Las siguientes sincronizaciones (08:00 y 20:00) graficarán la rotación de stock por sede.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <div className="rounded-md border border-[var(--emerald-border)] bg-[var(--emerald-soft)] px-2.5 py-1.5 text-right">
-            <div className="text-[10px] text-[var(--emerald-signal)]">Arequipa</div>
-            <div className="font-mono text-xs font-semibold tabular-nums text-[var(--emerald-signal)]">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="rounded-md border border-[var(--hub-aqp-border)] bg-[var(--hub-aqp-soft)] px-2.5 py-1.5 text-right">
+            <div className="text-[10px] font-medium text-[var(--hub-aqp-ink)]">Arequipa</div>
+            <div className="font-mono text-xs font-semibold tabular-nums text-[var(--hub-aqp-ink)]">
               {point.stock_arequipa} u.
             </div>
           </div>
-          <div className="rounded-md border border-[var(--cobalt-border)] bg-[var(--cobalt-soft)] px-2.5 py-1.5 text-right">
-            <div className="text-[10px] text-[var(--cobalt-signal)]">Lima</div>
-            <div className="font-mono text-xs font-semibold tabular-nums text-[var(--cobalt-signal)]">
+          <div className="rounded-md border border-[var(--hub-lima-border)] bg-[var(--hub-lima-soft)] px-2.5 py-1.5 text-right">
+            <div className="text-[10px] font-medium text-[var(--hub-lima-ink)]">Lima</div>
+            <div className="font-mono text-xs font-semibold tabular-nums text-[var(--hub-lima-ink)]">
               {point.stock_lima} u.
             </div>
           </div>
+          {(point.stock_other ?? 0) > 0 && (
+            <div className="rounded-md border border-[var(--hub-other-border)] bg-[var(--hub-other-soft)] px-2.5 py-1.5 text-right">
+              <div className="text-[10px] font-medium text-[var(--hub-other-ink)]">Otras</div>
+              <div className="font-mono text-xs font-semibold tabular-nums text-[var(--hub-other-ink)]">
+                {point.stock_other} u.
+              </div>
+            </div>
+          )}
           <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-right">
             <div className="text-[10px] text-[var(--ink-muted)]">Total</div>
             <div className="font-mono text-xs font-semibold tabular-nums text-[var(--ink-primary)]">
@@ -102,6 +112,7 @@ export function StockHistoryChart({ history, summary }: StockHistoryChartProps) 
     h.stock_total,
     h.stock_arequipa,
     h.stock_lima,
+    h.stock_other ?? 0,
   ]);
   const rawMax = Math.max(...allValues, 1);
   const yMin = 0;
@@ -120,6 +131,7 @@ export function StockHistoryChart({ history, summary }: StockHistoryChartProps) 
   const totalPath = buildPath((h) => h.stock_total);
   const aqpPath = buildPath((h) => h.stock_arequipa);
   const limaPath = buildPath((h) => h.stock_lima);
+  const otherPath = hasOther ? buildPath((h) => h.stock_other ?? 0) : "";
   const aqpArea = `${aqpPath} L ${toX(history.length - 1).toFixed(1)} ${(padTop + innerH).toFixed(1)} L ${toX(0).toFixed(1)} ${(padTop + innerH).toFixed(1)} Z`;
 
   const yTicks = [yMax, Math.round(yMax / 2), 0];
@@ -162,17 +174,9 @@ export function StockHistoryChart({ history, summary }: StockHistoryChartProps) 
                 : `${deltaTotal > 0 ? "+" : ""}${deltaTotal} u.`}
           </div>
         </div>
-        <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)] px-2.5 py-1.5">
-          <div className="text-[10px] text-[var(--ink-muted)]">Pulso Arequipa</div>
-          <div
-            className={`font-mono text-xs font-semibold tabular-nums ${
-              deltaAqp === null || deltaAqp === 0
-                ? "text-[var(--emerald-signal)]"
-                : deltaAqp > 0
-                  ? "text-[var(--emerald-signal)]"
-                  : "text-[var(--amber-signal)]"
-            }`}
-          >
+        <div className="rounded-md border border-[var(--hub-aqp-border)] bg-[var(--hub-aqp-soft)] px-2.5 py-1.5">
+          <div className="text-[10px] font-medium text-[var(--hub-aqp-ink)]">Pulso Arequipa</div>
+          <div className="font-mono text-xs font-semibold tabular-nums text-[var(--hub-aqp-ink)]">
             {latest.stock_arequipa} u.
             {deltaAqp !== null && deltaAqp !== 0
               ? ` (${deltaAqp > 0 ? "+" : ""}${deltaAqp})`
@@ -190,14 +194,20 @@ export function StockHistoryChart({ history, summary }: StockHistoryChartProps) 
             <span className="inline-block h-2 w-2 rounded-full bg-[var(--ink-primary)]" />
             Total
           </span>
-          <span className="inline-flex items-center gap-1.5 text-[var(--emerald-signal)]">
-            <span className="inline-block h-2 w-2 rounded-full bg-[var(--emerald-signal)]" />
+          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--hub-aqp-ink)]">
+            <span className="inline-block h-2 w-2 rounded-full bg-[var(--hub-aqp)]" />
             Arequipa
           </span>
-          <span className="inline-flex items-center gap-1.5 text-[var(--cobalt-signal)]">
-            <span className="inline-block h-0.5 w-3 border-t-2 border-dashed border-[var(--cobalt-signal)]" />
+          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--hub-lima-ink)]">
+            <span className="inline-block h-0.5 w-3 border-t-2 border-dashed border-[var(--hub-lima)]" />
             Lima
           </span>
+          {hasOther && (
+            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--hub-other-ink)]">
+              <span className="inline-block h-0.5 w-3 border-t-2 border-dotted border-[var(--hub-other)]" />
+              Otras
+            </span>
+          )}
         </div>
       </div>
 
@@ -205,7 +215,7 @@ export function StockHistoryChart({ history, summary }: StockHistoryChartProps) 
         viewBox={`0 0 ${width} ${height}`}
         className="w-full h-auto overflow-visible"
         role="img"
-        aria-label="Gráfico histórico de stock total, Arequipa y Lima"
+        aria-label="Gráfico histórico de stock total, Arequipa, Lima y otras sedes"
       >
         {yTicks.map((tick, idx) => {
           const y = toY(tick);
@@ -233,22 +243,33 @@ export function StockHistoryChart({ history, summary }: StockHistoryChartProps) 
           );
         })}
 
-        <path d={aqpArea} fill="#0B6E4F" fillOpacity="0.08" />
+        <path d={aqpArea} fill="#C84B11" fillOpacity="0.09" />
+
+        {otherPath && (
+          <path
+            d={otherPath}
+            fill="none"
+            stroke="#7839C7"
+            strokeWidth="1.7"
+            strokeDasharray="2 3"
+            strokeLinecap="round"
+          />
+        )}
 
         <path
           d={limaPath}
           fill="none"
-          stroke="#164E96"
-          strokeWidth="1.7"
-          strokeDasharray="4 3"
+          stroke="#1D5BD6"
+          strokeWidth="1.8"
+          strokeDasharray="5 3"
           strokeLinecap="round"
         />
 
         <path
           d={aqpPath}
           fill="none"
-          stroke="#0B6E4F"
-          strokeWidth="2.0"
+          stroke="#C84B11"
+          strokeWidth="2.1"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
@@ -271,7 +292,7 @@ export function StockHistoryChart({ history, summary }: StockHistoryChartProps) 
           return (
             <g key={i}>
               <circle cx={cx} cy={cyTotal} r="3.2" fill="#FFFFFF" stroke="#141815" strokeWidth="2" />
-              <circle cx={cx} cy={cyAqp} r="2.6" fill="#0B6E4F" />
+              <circle cx={cx} cy={cyAqp} r="2.7" fill="#C84B11" />
               {showLabel && (
                 <text
                   x={cx}
