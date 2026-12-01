@@ -183,6 +183,7 @@ export interface ChatProductItem {
   brand: string | null;
   title: string;
   category_name: string | null;
+  is_high_priority?: boolean;
   effective_price: number | null;
   price_regular: number | null;
   fx_rate_pen: number | null;
@@ -198,6 +199,12 @@ export interface ChatProductItem {
   local_image_url: string | null;
 }
 
+export interface ChatActionItem {
+  type: "open_sku" | "apply_filter" | "open_sync_modal" | "navigate" | "send_prompt" | "refresh_dashboard";
+  label: string;
+  payload: Record<string, unknown>;
+}
+
 export interface ChatTurnResponse {
   session_id: string;
   message_id: number;
@@ -206,6 +213,7 @@ export interface ChatTurnResponse {
   model: string;
   used_tools: string[];
   products: ChatProductItem[];
+  actions?: ChatActionItem[];
   fallback_reason: string | null;
   created_at: string;
 }
@@ -304,6 +312,7 @@ export const api = {
         model: string | null;
         used_tools: string[];
         products: ChatProductItem[];
+        actions?: ChatActionItem[];
         created_at: string;
       }>;
     }>(`/api/chat/sessions/${encodeURIComponent(sessionId)}`),

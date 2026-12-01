@@ -29,7 +29,7 @@ import {
 import { ScoreBadge } from "@/components/ScoreBadge";
 import { ProductDetailModal } from "@/components/ProductDetailModal";
 import { SyncConfirmModal } from "@/components/SyncConfirmModal";
-import { useWorkspace } from "@/components/AssistantDrawer";
+import { PENDING_UI_ACTION_KEY, useWorkspace } from "@/components/AssistantDrawer";
 
 const PAGE_SIZE = 20;
 
@@ -229,6 +229,68 @@ export default function OpportunitiesPage() {
     void loadDeals();
   }, [loadDeals]);
 
+  const applyFilterPayload = useCallback((detail: Record<string, unknown>) => {
+    if (typeof detail.query === "string") {
+      setQInput(detail.query);
+      setQDebounced(detail.query);
+    }
+    if (typeof detail.hub === "string") setHub(detail.hub);
+    if (typeof detail.min_score === "number") setMinScore(detail.min_score);
+    if (typeof detail.priority_only === "boolean") setPriorityOnly(detail.priority_only);
+    if (typeof detail.unit_only === "boolean") setUnitOnly(detail.unit_only);
+    setOffset(0);
+  }, []);
+
+  useEffect(() => {
+    const onOpenListing = (e: Event) => {
+      const id = Number((e as CustomEvent<{ listingId?: number }>).detail?.listingId);
+      if (id) setSelectedListingId(id);
+    };
+    const onApplyFilter = (e: Event) => {
+      const detail = (e as CustomEvent<Record<string, unknown>>).detail || {};
+      applyFilterPayload(detail);
+    };
+    const onOpenSync = () => {
+      setSyncModalOpen(true);
+      void loadMetadata();
+    };
+    const onDataUpdated = () => {
+      void loadMetadata();
+      void loadDeals();
+      void refreshUnread();
+    };
+
+    window.addEventListener("argos:open-listing", onOpenListing);
+    window.addEventListener("argos:apply-filter", onApplyFilter);
+    window.addEventListener("argos:open-sync", onOpenSync);
+    window.addEventListener("argos:data-updated", onDataUpdated);
+
+    const pendingRaw = window.sessionStorage.getItem(PENDING_UI_ACTION_KEY);
+    if (pendingRaw) {
+      window.sessionStorage.removeItem(PENDING_UI_ACTION_KEY);
+      try {
+        const parsed = JSON.parse(pendingRaw) as { eventName?: string; detail?: Record<string, unknown> };
+        if (parsed.eventName === "argos:open-listing" && parsed.detail?.listingId) {
+          setSelectedListingId(Number(parsed.detail.listingId));
+        } else if (parsed.eventName === "argos:apply-filter" && parsed.detail) {
+          applyFilterPayload(parsed.detail);
+        } else if (parsed.eventName === "argos:open-sync") {
+          setSyncModalOpen(true);
+          void loadMetadata();
+        }
+      } catch {
+        // Ignore malformed pending UI action
+      }
+    }
+
+    return () => {
+      window.removeEventListener("argos:open-listing", onOpenListing);
+      window.removeEventListener("argos:apply-filter", onApplyFilter);
+      window.removeEventListener("argos:open-sync", onOpenSync);
+      window.removeEventListener("argos:data-updated", onDataUpdated);
+    };
+  }, [applyFilterPayload, loadDeals, loadMetadata, refreshUnread]);
+
   async function handleOpenSyncModal() {
     setSyncModalOpen(true);
     await loadMetadata();
@@ -331,11 +393,10 @@ export default function OpportunitiesPage() {
       {notice && (
         <div
           role="status"
-          className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs ${
-            notice.kind === "ok"
-              ? "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald-signal)]"
-              : "border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger-signal)]"
-          }`}
+          className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs ${notice.kind === "ok"
+            ? "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald-signal)]"
+            : "border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger-signal)]"
+            }`}
         >
           <span className="inline-flex items-center gap-2 font-medium">
             <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -456,11 +517,10 @@ export default function OpportunitiesPage() {
                       setMinScore(preset.value);
                       setOffset(0);
                     }}
-                    className={`btn-tactile rounded px-2.5 py-1 text-xs font-medium ${
-                      active
-                        ? "bg-[var(--ink-primary)] text-white"
-                        : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                    }`}
+                    className={`btn-tactile rounded px-2.5 py-1 text-xs font-medium ${active
+                      ? "bg-[var(--ink-primary)] text-white"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      }`}
                   >
                     {preset.label}
                   </button>
@@ -524,11 +584,10 @@ export default function OpportunitiesPage() {
                 });
                 setOffset(0);
               }}
-              className={`btn-tactile inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${
-                priorityOnly
-                  ? "border-[var(--emerald-border)] bg-[var(--emerald-signal)] text-white"
-                  : "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald-signal)] hover:bg-[#dff1e9]"
-              }`}
+              className={`btn-tactile inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${priorityOnly
+                ? "border-[var(--emerald-border)] bg-[var(--emerald-signal)] text-white"
+                : "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald-signal)] hover:bg-[#dff1e9]"
+                }`}
             >
               <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
               <span>
@@ -545,11 +604,10 @@ export default function OpportunitiesPage() {
                 setUnitOnly((prev) => !prev);
                 setOffset(0);
               }}
-              className={`btn-tactile inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${
-                unitOnly
-                  ? "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald-signal)]"
-                  : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-secondary)]"
-              }`}
+              className={`btn-tactile inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${unitOnly
+                ? "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald-signal)]"
+                : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-secondary)]"
+                }`}
             >
               {unitOnly && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
               <span>Desde 1 unidad</span>
@@ -563,11 +621,10 @@ export default function OpportunitiesPage() {
                 setInStockOnly((prev) => !prev);
                 setOffset(0);
               }}
-              className={`btn-tactile inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${
-                inStockOnly
-                  ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-white"
-                  : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-secondary)]"
-              }`}
+              className={`btn-tactile inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${inStockOnly
+                ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-white"
+                : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-secondary)]"
+                }`}
             >
               {inStockOnly && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
               <span>Solo con stock</span>

@@ -1,7 +1,8 @@
-"""Validated deterministic PostgreSQL tools exposed to the OpenRouter assistant."""
+"""Validated deterministic PostgreSQL & live action tools exposed to the OpenRouter assistant."""
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 from typing import Any, Literal
 from pydantic import BaseModel, Field, ValidationError
@@ -11,12 +12,16 @@ from sqlalchemy.orm import Session
 from app.connectors.deltron import DeltronClient
 from app.connectors.ingram import IngramClient
 from app.db.models import (
+    AlertRule,
     Distributor,
     DistributorListing,
     MasterProduct,
     PriceSnapshot,
     ProductImage,
+    SentAlert,
 )
+from app.intelligence.categories import is_high_priority_hardware
+from app.intelligence.scorer import HistoricalStats, compute_deal_score, compute_effective_price
 from app.services.image_pipeline import (
     is_placeholder_image_url,
     recover_listing_image,
@@ -27,6 +32,7 @@ class SearchDealsArgs(BaseModel):
     query: str = Field(default="", max_length=120)
     hub: Literal["all", "arequipa", "lima", "arequipa_lima"] = "arequipa_lima"
     min_score: int = Field(default=0, ge=0, le=100)
+    priority_only: bool = False
     unit_only: bool = False
     in_stock_only: bool = True
     tier: Literal["all", "core", "extended", "software", "accessories_other"] = "all"
@@ -53,21 +59,42 @@ class RecoverImageArgs(BaseModel):
     listing_id: int = Field(..., ge=1)
 
 
+class VerifyLiveArgs(BaseModel):
+    listing_id: int | None = Field(default=None, ge=1)
+    sku_or_mpn: str | None = Field(default=None, max_length=120)
+
+
+class UpdateAlertRuleArgs(BaseModel):
+    rule_id: int = Field(..., ge=1)
+    min_deal_score: int | None = Field(default=None, ge=0, le=100)
+    is_active: bool | None = None
+    unit_deals_only: bool | None = None
+
+
+class SuggestDashboardFilterArgs(BaseModel):
+    query: str = Field(default="", max_length=120)
+    hub: Literal["all", "arequipa", "lima", "arequipa_lima"] = "arequipa_lima"
+    min_score: int = Field(default=40, ge=0, le=100)
+    priority_only: bool = False
+    unit_only: bool = False
+    label: str = Field(default="Aplicar filtro en portada", max_length=80)
+
+
 TOOLS_SPEC: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
             "name": "search_deals",
             "description": (
-                "Busca ofertas, laptops, SSD, monitores, componentes y productos en PostgreSQL "
-                "filtrando por texto libre, hub logístico (Arequipa/Lima), puntaje mínimo 0-100 y promociones por unidad."
+                "Busca ofertas, laptops, memorias RAM, tarjetas de video, SSD, monitores y productos en PostgreSQL "
+                "filtrando por texto libre, hub logístico (Arequipa/Lima), prioridad RAM/GPU, puntaje mínimo 0-100 y promos por unidad."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Palabra clave, marca, modelo, SKU o MPN (ej. 'Lenovo', 'SSD', 'monitor', 'NV3').",
+                        "description": "Palabra clave, marca, modelo, SKU o MPN (ej. 'Lenovo', 'DDR5', 'RTX', 'NV3').",
                     },
                     "hub": {
                         "type": "string",
@@ -76,7 +103,11 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     },
                     "min_score": {
                         "type": "integer",
-                        "description": "Puntaje Deal Score mínimo de 0 a 100 (usa 0 si buscas un producto específico para no ocultarlo).",
+                        "description": "Puntaje Deal Score mínimo de 0 a 100 (usa 0 si buscas un producto específico o RAM/GPU para no ocultarlo).",
+                    },
+                    "priority_only": {
+                        "type": "boolean",
+                        "description": "Si es true, filtra exclusivamente memorias RAM y tarjetas gráficas (alta prioridad).",
                     },
                     "unit_only": {
                         "type": "boolean",
@@ -92,7 +123,7 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "Cantidad máxima de resultados (1 a 12).",
+                        "description": "Cantidad máxima de resultados (1 a 12; usa 5 o 6 por defecto).",
                     },
                 },
             },
@@ -104,7 +135,7 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "name": "get_product_detail",
             "description": (
                 "Obtiene el desglose completo de un SKU específico: precio regular/promo, tipo de promoción, "
-                "stock exacto por almacén, desglose del Deal Score, resumen histórico de precios y comparativa por MPN."
+                "stock exacto por almacén, trazabilidad histórica de precios y stock entre capturas, Deal Score y comparativa MPN."
             ),
             "parameters": {
                 "type": "object",
@@ -150,7 +181,7 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "name": "get_inventory_summary",
             "description": (
                 "Devuelve estadísticas globales del catálogo en PostgreSQL: SKUs totales, con stock, "
-                "stock en Arequipa y Lima, ofertas >=60 pts y principales categorías."
+                "stock en Arequipa y Lima, ofertas >=60 pts, RAM/GPU prioritarias en stock y principales categorías."
             ),
             "parameters": {"type": "object", "properties": {}},
         },
@@ -161,7 +192,7 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "name": "get_sync_and_quota_status",
             "description": (
                 "Consulta el estado real de cuota de Deltron (4/4h y 8/24h), ventanas de liberación, "
-                "próxima sincronización automática y última corrida registrada."
+                "horarios programados 08:00 y 20:00 (Lima) y última corrida registrada."
             ),
             "parameters": {"type": "object", "properties": {}},
         },
@@ -169,10 +200,56 @@ TOOLS_SPEC: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "verify_product_live",
+            "description": (
+                "Consulta EN VIVO precio y stock por almacén de UN SKU específico contra Deltron (/api/precio + /api/stock), "
+                "actualiza PostgreSQL y guarda una nueva captura histórica sin gastar cuota de /api/catalogo."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "listing_id": {"type": "integer", "description": "ID interno del listado."},
+                    "sku_or_mpn": {"type": "string", "description": "SKU de Deltron o MPN si no tienes listing_id."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_alerts_and_rules",
+            "description": (
+                "Consulta las reglas de alerta configuradas (min_deal_score, canal, activas/pausadas) "
+                "y las alertas recientes enviadas en la bandeja."
+            ),
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "toggle_or_update_alert_rule",
+            "description": (
+                "Modifica el umbral de puntaje mínimo, estado activo o filtro unitario de una regla de alerta existente."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "rule_id": {"type": "integer", "description": "ID de la regla a editar."},
+                    "min_deal_score": {"type": "integer", "description": "Nuevo puntaje mínimo (0-100)."},
+                    "is_active": {"type": "boolean", "description": "Activar (true) o pausar (false) la regla."},
+                    "unit_deals_only": {"type": "boolean", "description": "Solo promos desde 1 unidad."},
+                },
+                "required": ["rule_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "recover_product_image",
             "description": (
-                "Recupera y almacena en caché local la imagen de un producto específico por su listing_id "
-                "cuando el usuario pida buscar o actualizar la foto."
+                "Recupera y almacena en caché local WebP la imagen de un producto específico por su listing_id."
             ),
             "parameters": {
                 "type": "object",
@@ -180,6 +257,28 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "listing_id": {"type": "integer", "description": "ID interno del listado."}
                 },
                 "required": ["listing_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "suggest_dashboard_filter",
+            "description": (
+                "SOLO úsala como complemento secundario cuando el usuario pida explícitamente modificar los filtros "
+                "visuales de la pantalla principal ('filtra la portada', 'muéstralo en la tabla'). "
+                "NUNCA reemplaces search_deals con esta herramienta ni la llames en lugar de consultar productos."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "hub": {"type": "string", "enum": ["all", "arequipa", "lima", "arequipa_lima"]},
+                    "min_score": {"type": "integer"},
+                    "priority_only": {"type": "boolean"},
+                    "unit_only": {"type": "boolean"},
+                    "label": {"type": "string", "description": "Texto corto del botón de acción en la UI."},
+                },
             },
         },
     },
@@ -205,6 +304,7 @@ def _compact_product_dict(
         "brand": listing.brand_raw,
         "title": listing.title,
         "category_name": listing.category_name,
+        "is_high_priority": is_high_priority_hardware(listing.category_name, listing.title),
         "effective_price": listing.latest_effective_price,
         "price_regular": listing.latest_price_regular,
         "fx_rate_pen": listing.latest_fx_rate_pen,
@@ -226,6 +326,43 @@ def _load_images_map(db: Session, listing_ids: list[int]) -> dict[int, ProductIm
         return {}
     imgs = db.scalars(select(ProductImage).where(ProductImage.listing_id.in_(listing_ids))).all()
     return {img.listing_id: img for img in imgs}
+
+
+def _resolve_listing_row(
+    db: Session,
+    listing_id: int | None,
+    sku_or_mpn: str | None,
+) -> tuple[DistributorListing, str] | None:
+    base_stmt = select(DistributorListing, Distributor.code).join(
+        Distributor, Distributor.id == DistributorListing.distributor_id
+    )
+    if listing_id is not None:
+        row = db.execute(base_stmt.where(DistributorListing.id == listing_id)).first()
+        if row:
+            return row[0], row[1]
+    if sku_or_mpn:
+        key = sku_or_mpn.strip()
+        row = db.execute(
+            base_stmt.where(
+                (DistributorListing.dist_sku.ilike(key))
+                | (DistributorListing.part_number.ilike(key))
+            ).limit(1)
+        ).first()
+        if row:
+            return row[0], row[1]
+        like = f"%{key}%"
+        row = db.execute(
+            base_stmt.where(
+                DistributorListing.title.ilike(like)
+                | DistributorListing.dist_sku.ilike(like)
+                | DistributorListing.part_number.ilike(like)
+            )
+            .order_by(desc(DistributorListing.latest_deal_score))
+            .limit(1)
+        ).first()
+        if row:
+            return row[0], row[1]
+    return None
 
 
 def run_search_deals(db: Session, args: SearchDealsArgs) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -266,53 +403,36 @@ def run_search_deals(db: Session, args: SearchDealsArgs) -> tuple[dict[str, Any]
                 | DistributorListing.category_name.ilike(like)
             )
 
-    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.execute(
         stmt.order_by(
             desc(DistributorListing.latest_deal_score),
             desc(DistributorListing.latest_stock_arequipa),
             asc(DistributorListing.latest_effective_price),
-        ).limit(args.limit)
+        )
     ).all()
 
-    img_map = _load_images_map(db, [l.id for l, _ in rows])
-    items = [_compact_product_dict(l, dcode, img_map.get(l.id)) for l, dcode in rows]
+    if args.priority_only:
+        rows = [
+            (l, dcode)
+            for l, dcode in rows
+            if is_high_priority_hardware(l.category_name, l.title)
+        ]
+
+    total = len(rows)
+    sliced = rows[: args.limit]
+    img_map = _load_images_map(db, [l.id for l, _ in sliced])
+    items = [_compact_product_dict(l, dcode, img_map.get(l.id)) for l, dcode in sliced]
     return {"total_matches": total, "returned": len(items), "items": items}, items
 
 
 def run_get_product_detail(
     db: Session, args: ProductDetailArgs
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    row = None
-    base_stmt = select(DistributorListing, Distributor.code).join(
-        Distributor, Distributor.id == DistributorListing.distributor_id
-    )
-    if args.listing_id is not None:
-        row = db.execute(base_stmt.where(DistributorListing.id == args.listing_id)).first()
-    elif args.sku_or_mpn:
-        key = args.sku_or_mpn.strip()
-        row = db.execute(
-            base_stmt.where(
-                (DistributorListing.dist_sku.ilike(key))
-                | (DistributorListing.part_number.ilike(key))
-            ).limit(1)
-        ).first()
-        if not row:
-            like = f"%{key}%"
-            row = db.execute(
-                base_stmt.where(
-                    DistributorListing.title.ilike(like)
-                    | DistributorListing.dist_sku.ilike(like)
-                    | DistributorListing.part_number.ilike(like)
-                )
-                .order_by(desc(DistributorListing.latest_deal_score))
-                .limit(1)
-            ).first()
-
-    if not row:
+    resolved = _resolve_listing_row(db, args.listing_id, args.sku_or_mpn)
+    if not resolved:
         return {"found": False, "error": "No se encontró ningún producto con ese identificador."}, []
 
-    listing, dcode = row
+    listing, dcode = resolved
     img_map = _load_images_map(db, [listing.id])
     compact = _compact_product_dict(listing, dcode, img_map.get(listing.id))
 
@@ -323,6 +443,7 @@ def run_get_product_detail(
         .limit(90)
     ).all()
     eff_prices = [s.effective_price for s in snaps if s.effective_price is not None]
+    stock_totals = [s.stock_total for s in snaps]
     history_summary = {
         "points_count": len(snaps),
         "min_effective_price": min(eff_prices) if eff_prices else listing.latest_effective_price,
@@ -331,9 +452,26 @@ def run_get_product_detail(
             round(sum(eff_prices) / len(eff_prices), 2) if eff_prices else listing.latest_effective_price
         ),
     }
+    stock_summary = {
+        "points_count": len(snaps),
+        "current_total": listing.latest_stock_total,
+        "current_arequipa": listing.latest_stock_arequipa,
+        "current_lima": listing.latest_stock_lima,
+        "min_total": min(stock_totals) if stock_totals else listing.latest_stock_total,
+        "max_total": max(stock_totals) if stock_totals else listing.latest_stock_total,
+        "delta_total_vs_prev": (
+            (snaps[-1].stock_total - snaps[-2].stock_total) if len(snaps) >= 2 else None
+        ),
+        "delta_aqp_vs_prev": (
+            (snaps[-1].stock_arequipa - snaps[-2].stock_arequipa) if len(snaps) >= 2 else None
+        ),
+    }
 
     peers_data = []
     if listing.master_product_id:
+        base_stmt = select(DistributorListing, Distributor.code).join(
+            Distributor, Distributor.id == DistributorListing.distributor_id
+        )
         peer_rows = db.execute(
             base_stmt.where(
                 DistributorListing.master_product_id == listing.master_product_id,
@@ -364,6 +502,7 @@ def run_get_product_detail(
             "warehouses": listing.latest_warehouses_json or [],
             "transit": listing.latest_transit_json or [],
             "history_summary": history_summary,
+            "stock_summary": stock_summary,
             "cross_distributor_peers": peers_data,
         },
     }
@@ -397,28 +536,22 @@ def run_compare_products(
 
 
 def run_get_inventory_summary(db: Session) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    all_in_stock = db.scalars(
+        select(DistributorListing).where(
+            DistributorListing.is_active.is_(True),
+            DistributorListing.latest_stock_total > 0,
+        )
+    ).all()
     total_skus = db.scalar(select(func.count(DistributorListing.id))) or 0
-    in_stock = db.scalar(select(func.count(DistributorListing.id)).where(DistributorListing.latest_stock_total > 0)) or 0
-    aqp_stock = db.scalar(select(func.count(DistributorListing.id)).where(DistributorListing.latest_stock_arequipa > 0)) or 0
-    lima_stock = db.scalar(select(func.count(DistributorListing.id)).where(DistributorListing.latest_stock_lima > 0)) or 0
-    unit_deals = (
-        db.scalar(
-            select(func.count(DistributorListing.id)).where(
-                DistributorListing.latest_stock_total > 0,
-                DistributorListing.latest_promo_type.in_(("UNIT_DISCOUNT", "GIFT_INCLUDED")),
-            )
-        )
-        or 0
+    in_stock = len(all_in_stock)
+    aqp_stock = sum(1 for r in all_in_stock if r.latest_stock_arequipa > 0)
+    lima_stock = sum(1 for r in all_in_stock if r.latest_stock_lima > 0)
+    hp_in_stock = sum(1 for r in all_in_stock if is_high_priority_hardware(r.category_name, r.title))
+    unit_deals = sum(
+        1 for r in all_in_stock if r.latest_promo_type in ("UNIT_DISCOUNT", "GIFT_INCLUDED")
     )
-    high_score_deals = (
-        db.scalar(
-            select(func.count(DistributorListing.id)).where(
-                DistributorListing.latest_stock_total > 0,
-                DistributorListing.latest_deal_score >= 60,
-            )
-        )
-        or 0
-    )
+    high_score_deals = sum(1 for r in all_in_stock if r.latest_deal_score >= 60)
+
     matched = (
         db.scalar(
             select(func.count(MasterProduct.id)).where(
@@ -449,6 +582,7 @@ def run_get_inventory_summary(db: Session) -> tuple[dict[str, Any], list[dict[st
         "in_stock": in_stock,
         "arequipa_in_stock": aqp_stock,
         "lima_in_stock": lima_stock,
+        "high_priority_in_stock": hp_in_stock,
         "unit_deals": unit_deals,
         "high_score_deals": high_score_deals,
         "cross_matched_products": matched,
@@ -473,33 +607,208 @@ def run_get_sync_and_quota_status(db: Session) -> tuple[dict[str, Any], list[dic
     }, []
 
 
+def run_verify_product_live(
+    db: Session, args: VerifyLiveArgs
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    resolved = _resolve_listing_row(db, args.listing_id, args.sku_or_mpn)
+    if not resolved:
+        return {"ok": False, "error": "No encontré ese producto para verificar en vivo."}, [], []
+    listing, dcode = resolved
+    if dcode != "deltron":
+        return {"ok": False, "error": f"Verificación individual en vivo solo disponible para Deltron (actual: {dcode})."}, [], []
+
+    prev_price = listing.latest_effective_price
+    prev_total = listing.latest_stock_total
+    prev_aqp = listing.latest_stock_arequipa
+    try:
+        live = DeltronClient().fetch_live_sku(db, listing.dist_sku)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}, [], []
+
+    listing.latest_price_regular = live["price_regular"]
+    listing.latest_price_promo = live["price_promo"]
+    eff = compute_effective_price(
+        live["price_regular"], live["price_promo"], listing.latest_promo_type or "NO_PROMO"
+    )
+    listing.latest_effective_price = eff
+    listing.latest_stock_arequipa = live["stock_arequipa"]
+    listing.latest_stock_lima = live["stock_lima"]
+    listing.latest_stock_other = live["stock_other"]
+    listing.latest_stock_total = live["stock_total"]
+    listing.latest_warehouses_json = live["warehouses"]
+    listing.latest_synced_at = datetime.now(timezone.utc)
+
+    is_hp = is_high_priority_hardware(listing.category_name, listing.title)
+    new_score, bd = compute_deal_score(
+        price_regular=listing.latest_price_regular,
+        price_promo=listing.latest_price_promo,
+        effective_price=listing.latest_effective_price,
+        promo_type=listing.latest_promo_type or "NO_PROMO",
+        promo_min_qty=listing.latest_promo_min_qty or 1,
+        stock_arequipa=listing.latest_stock_arequipa,
+        stock_lima=listing.latest_stock_lima,
+        stock_other=listing.latest_stock_other,
+        category_tier=listing.category_tier,
+        is_high_priority=is_hp,
+        history=HistoricalStats(),
+    )
+    listing.latest_deal_score = new_score
+    listing.latest_score_breakdown = bd
+    db.add(
+        PriceSnapshot(
+            listing_id=listing.id,
+            fx_rate_pen=listing.latest_fx_rate_pen,
+            price_regular=listing.latest_price_regular,
+            price_promo=listing.latest_price_promo,
+            effective_price=listing.latest_effective_price,
+            promo_type=listing.latest_promo_type,
+            promo_min_qty=listing.latest_promo_min_qty,
+            promo_text=listing.latest_promo_text,
+            stock_total=listing.latest_stock_total,
+            stock_arequipa=listing.latest_stock_arequipa,
+            stock_lima=listing.latest_stock_lima,
+            stock_other=listing.latest_stock_other,
+            deal_score=new_score,
+            score_breakdown_json=bd,
+        )
+    )
+    db.commit()
+
+    img_map = _load_images_map(db, [listing.id])
+    compact = _compact_product_dict(listing, dcode, img_map.get(listing.id))
+    ui_actions = [
+        {"type": "refresh_dashboard", "label": "Refrescar vista", "payload": {"listing_id": listing.id}},
+        {"type": "open_sku", "label": f"Abrir ficha {listing.dist_sku}", "payload": {"listing_id": listing.id}},
+    ]
+    return {
+        "ok": True,
+        "sku": listing.dist_sku,
+        "previous": {"effective_price": prev_price, "stock_total": prev_total, "stock_arequipa": prev_aqp},
+        "current": {
+            "effective_price": eff,
+            "price_regular": live["price_regular"],
+            "stock_total": live["stock_total"],
+            "stock_arequipa": live["stock_arequipa"],
+            "stock_lima": live["stock_lima"],
+            "deal_score": new_score,
+        },
+        "product": compact,
+    }, [compact], ui_actions
+
+
+def run_get_alerts_and_rules(db: Session) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    rules = db.scalars(select(AlertRule).order_by(asc(AlertRule.id))).all()
+    alerts = db.scalars(select(SentAlert).order_by(desc(SentAlert.created_at)).limit(8)).all()
+    unread = db.scalar(select(func.count(SentAlert.id)).where(SentAlert.is_read.is_(False))) or 0
+    return {
+        "unread_count": unread,
+        "rules": [
+            {
+                "id": r.id,
+                "name": r.name,
+                "min_deal_score": r.min_deal_score,
+                "require_arequipa_or_lima": r.require_arequipa_or_lima,
+                "unit_deals_only": r.unit_deals_only,
+                "channel": r.channel,
+                "cooldown_hours": r.cooldown_hours,
+                "is_active": r.is_active,
+            }
+            for r in rules
+        ],
+        "recent_alerts": [
+            {
+                "id": a.id,
+                "listing_id": a.listing_id,
+                "title": a.title,
+                "deal_score": a.deal_score,
+                "effective_price": a.effective_price,
+                "channel": a.channel,
+                "is_read": a.is_read,
+                "created_at": a.created_at.isoformat(),
+            }
+            for a in alerts
+        ],
+    }, []
+
+
+def run_toggle_or_update_alert_rule(
+    db: Session, args: UpdateAlertRuleArgs
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    rule = db.get(AlertRule, args.rule_id)
+    if not rule:
+        return {"ok": False, "error": f"No existe regla de alerta con ID {args.rule_id}."}, [], []
+    if args.min_deal_score is not None:
+        rule.min_deal_score = args.min_deal_score
+    if args.is_active is not None:
+        rule.is_active = args.is_active
+    if args.unit_deals_only is not None:
+        rule.unit_deals_only = args.unit_deals_only
+    db.commit()
+    db.refresh(rule)
+    return {
+        "ok": True,
+        "rule": {
+            "id": rule.id,
+            "name": rule.name,
+            "min_deal_score": rule.min_deal_score,
+            "is_active": rule.is_active,
+            "unit_deals_only": rule.unit_deals_only,
+        },
+    }, [], [{"type": "refresh_dashboard", "label": "Regla actualizada", "payload": {"rule_id": rule.id}}]
+
+
 def run_recover_product_image(
     db: Session, args: RecoverImageArgs
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     row = db.execute(
         select(DistributorListing, Distributor.code)
         .join(Distributor, Distributor.id == DistributorListing.distributor_id)
         .where(DistributorListing.id == args.listing_id)
     ).first()
     if not row:
-        return {"ok": False, "error": "Producto no encontrado."}, []
+        return {"ok": False, "error": "Producto no encontrado."}, [], []
     listing, dcode = row
     res = recover_listing_image(db, listing, force_refresh=False, allow_web_search=True)
     img_map = _load_images_map(db, [listing.id])
     compact = _compact_product_dict(listing, dcode, img_map.get(listing.id))
+    actions = (
+        [{"type": "refresh_dashboard", "label": "Foto guardada", "payload": {"listing_id": listing.id}}]
+        if res.status == "cached"
+        else []
+    )
     return {
         "ok": res.status == "cached",
         "status": res.status,
         "source_type": res.source_type,
         "local_image_url": res.local_image_url,
         "product": compact,
-    }, [compact]
+    }, [compact], actions
+
+
+def run_suggest_dashboard_filter(
+    args: SuggestDashboardFilterArgs,
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    payload = {
+        "query": args.query,
+        "hub": args.hub,
+        "min_score": args.min_score,
+        "priority_only": args.priority_only,
+        "unit_only": args.unit_only,
+    }
+    return {
+        "ok": True,
+        "applied_filter": payload,
+        "instruction": (
+            "Botón UI generado. Si el usuario preguntó por productos, precios u ofertas y aún no llamaste "
+            "a search_deals/compare_products, ejecútalo ahora para entregar cifras reales y tarjetas."
+        ),
+    }, [], [{"type": "apply_filter", "label": args.label, "payload": payload}]
 
 
 def execute_tool_call(
     db: Session, name: str, raw_arguments: str | dict[str, Any]
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Validate tool parameters via Pydantic and execute deterministic ORM read queries."""
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Validate tool parameters via Pydantic and execute deterministic ORM/live actions."""
     try:
         parsed_args = (
             json.loads(raw_arguments)
@@ -507,23 +816,38 @@ def execute_tool_call(
             else (raw_arguments if isinstance(raw_arguments, dict) else {})
         )
     except json.JSONDecodeError:
-        return {"error": "Argumentos JSON inválidos para la herramienta."}, []
+        return {"error": "Argumentos JSON inválidos para la herramienta."}, [], []
 
     try:
         if name == "search_deals":
-            return run_search_deals(db, SearchDealsArgs(**parsed_args))
+            res, items = run_search_deals(db, SearchDealsArgs(**parsed_args))
+            return res, items, []
         if name == "get_product_detail":
-            return run_get_product_detail(db, ProductDetailArgs(**parsed_args))
+            res, items = run_get_product_detail(db, ProductDetailArgs(**parsed_args))
+            return res, items, []
         if name == "compare_products":
-            return run_compare_products(db, CompareProductsArgs(**parsed_args))
+            res, items = run_compare_products(db, CompareProductsArgs(**parsed_args))
+            return res, items, []
         if name == "get_inventory_summary":
             EmptyArgs(**parsed_args)
-            return run_get_inventory_summary(db)
+            res, items = run_get_inventory_summary(db)
+            return res, items, []
         if name == "get_sync_and_quota_status":
             EmptyArgs(**parsed_args)
-            return run_get_sync_and_quota_status(db)
+            res, items = run_get_sync_and_quota_status(db)
+            return res, items, []
+        if name == "verify_product_live":
+            return run_verify_product_live(db, VerifyLiveArgs(**parsed_args))
+        if name == "get_alerts_and_rules":
+            EmptyArgs(**parsed_args)
+            res, items = run_get_alerts_and_rules(db)
+            return res, items, []
+        if name == "toggle_or_update_alert_rule":
+            return run_toggle_or_update_alert_rule(db, UpdateAlertRuleArgs(**parsed_args))
         if name == "recover_product_image":
             return run_recover_product_image(db, RecoverImageArgs(**parsed_args))
-        return {"error": f"Herramienta desconocida: {name}"}, []
+        if name == "suggest_dashboard_filter":
+            return run_suggest_dashboard_filter(SuggestDashboardFilterArgs(**parsed_args))
+        return {"error": f"Herramienta desconocida: {name}"}, [], []
     except ValidationError as exc:
-        return {"error": f"Parámetros inválidos para {name}: {exc.errors()}"}, []
+        return {"error": f"Parámetros inválidos para {name}: {exc.errors()}"}, [], []

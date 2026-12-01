@@ -289,8 +289,118 @@ def test_chat_endpoint_fallback_and_openrouter_tool_loop(monkeypatch):
     assert "search_deals" in body2["used_tools"]
     assert "NBLEN82YU00X6LM" in body2["reply"]
     assert len(body2["products"]) == 1
+    assert any(a["type"] == "open_sku" for a in body2["actions"])
 
     # Cleanup session works
     del_resp = client.delete(f"/api/chat/sessions/{sid}")
     assert del_resp.status_code == 200
     assert client.get(f"/api/chat/sessions/{sid}").status_code == 404
+
+
+def test_chat_tool_actions_markdown_normalization_and_live_verification(monkeypatch):
+    from app.connectors.deltron import DeltronClient
+    from app.db.models import AlertRule
+    from app.services.chat_service import _normalize_markdown
+    from app.services.chat_tools import execute_tool_call
+
+    broken_md = (
+        "| Producto | Precio |\n\n"
+        "|---|---:|\n\n"
+        "| RAM 16GB | $60.50 |"
+    )
+    fixed_md = _normalize_markdown(broken_md)
+    assert "\n\n" not in fixed_md
+    assert fixed_md.splitlines() == [
+        "| Producto | Precio |",
+        "|---|---:|",
+        "| RAM 16GB | $60.50 |",
+    ]
+
+    client, TestingSession = _make_test_client()
+    with TestingSession() as db:
+        ingest_items(
+            db,
+            distributor_code="deltron",
+            trigger_type="manual",
+            endpoint="/api/catalogo",
+            items=[
+                NormalizedItem(
+                    distributor_code="deltron",
+                    dist_sku="ME16RAMDDR5",
+                    part_number="KF556C40BB-16",
+                    brand_raw="KINGSTON",
+                    title="Memoria RAM Fury 16GB DDR5",
+                    category_name="MEMORIAS RAM",
+                    price_regular=95.0,
+                    price_promo=68.0,
+                    promo_text="Super Promo RAM DDR5",
+                    stock_arequipa=4,
+                    stock_lima=10,
+                )
+            ],
+            allow_llm_classification=False,
+        )
+        rule = AlertRule(name="RAM Top", min_deal_score=65, is_active=True, unit_deals_only=True, channel="in_app")
+        db.add(rule)
+        db.commit()
+        db.refresh(rule)
+
+        # 1. priority_only search tool + RAM/GPU flag
+        sr_res, sr_items, _ = execute_tool_call(
+            db, "search_deals", {"priority_only": True, "hub": "arequipa", "min_score": 0}
+        )
+        assert sr_res["total_matches"] == 1
+        assert sr_items[0]["is_high_priority"] is True
+        listing_id = sr_items[0]["id"]
+
+        # 2. get_product_detail exposes stock_summary
+        det_res, _, _ = execute_tool_call(db, "get_product_detail", {"listing_id": listing_id})
+        assert det_res["product"]["stock_summary"]["current_total"] == 14
+
+        # 3. verify_product_live updates price/stock and emits refresh/open_sku UI actions
+        monkeypatch.setattr(
+            DeltronClient,
+            "fetch_live_sku",
+            lambda self, _db, sku: {
+                "sku": sku,
+                "price_regular": 95.0,
+                "price_promo": 62.0,
+                "has_promo": True,
+                "stock_arequipa": 7,
+                "stock_lima": 12,
+                "stock_other": 0,
+                "stock_total": 19,
+                "warehouses": [],
+            },
+        )
+        live_res, live_items, live_actions = execute_tool_call(
+            db, "verify_product_live", {"listing_id": listing_id}
+        )
+        assert live_res["ok"] is True
+        assert live_res["current"]["effective_price"] == 62.0
+        assert live_res["current"]["stock_arequipa"] == 7
+        assert live_items[0]["stock_total"] == 19
+        assert any(a["type"] == "refresh_dashboard" for a in live_actions)
+        assert any(a["type"] == "open_sku" for a in live_actions)
+
+        # 4. get_alerts_and_rules + toggle_or_update_alert_rule
+        al_res, _, _ = execute_tool_call(db, "get_alerts_and_rules", {})
+        assert len(al_res["rules"]) == 2
+        assert any(r["name"] == "RAM Top" for r in al_res["rules"])
+        upd_res, _, upd_actions = execute_tool_call(
+            db, "toggle_or_update_alert_rule", {"rule_id": rule.id, "min_deal_score": 55, "is_active": False}
+        )
+        assert upd_res["ok"] is True
+        assert upd_res["rule"]["min_deal_score"] == 55
+        assert upd_res["rule"]["is_active"] is False
+        assert any(a["type"] == "refresh_dashboard" for a in upd_actions)
+
+        # 5. suggest_dashboard_filter
+        flt_res, _, flt_actions = execute_tool_call(
+            db,
+            "suggest_dashboard_filter",
+            {"priority_only": True, "hub": "arequipa", "min_score": 40, "label": "Ver RAM en Arequipa"},
+        )
+        assert flt_res["ok"] is True
+        assert flt_actions[0]["type"] == "apply_filter"
+        assert flt_actions[0]["payload"]["priority_only"] is True

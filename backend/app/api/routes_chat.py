@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import ChatMessage, ChatSession
 from app.db.session import get_db
-from app.services.chat_service import process_chat_turn
+from app.services.chat_service import derive_contextual_actions, process_chat_turn
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -56,6 +56,11 @@ def get_chat_session(session_id: str, db: Session = Depends(get_db)) -> dict:
                 "model": m.model_used,
                 "used_tools": m.used_tools_json or [],
                 "products": m.products_json or [],
+                "actions": (
+                    derive_contextual_actions(m.used_tools_json or [], m.products_json or [])
+                    if m.role == "assistant"
+                    else []
+                ),
                 "created_at": m.created_at.isoformat(),
             }
             for m in rows
