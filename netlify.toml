@@ -3,8 +3,10 @@
   command = "npm run build"
   publish = ".next"
 
+[[plugins]]
+  package = "@netlify/plugin-nextjs"
+
 # Edge proxy from Netlify CDN to AlphaVPS backend (avoids CORS & bypasses local DNS filters)
-# If you later map api-argos.mapeogema.dpdns.org -> 165.140.241.21, you can point `to` there too.
 [[redirects]]
   from = "/api/*"
   to = "https://api-argos.165-140-241-21.sslip.io/api/:splat"
