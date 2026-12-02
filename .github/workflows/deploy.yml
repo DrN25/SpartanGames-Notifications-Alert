@@ -1,0 +1,63 @@
+name: Deploy SpartanGames Argos Desk to AlphaVPS
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-spartangames-argos-vps
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Conectar a AlphaVPS y actualizar Argos Desk
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST || '165.140.241.21' }}
+          username: ${{ secrets.VPS_USER || 'root' }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script_stop: true
+          script: |
+            set -euo pipefail
+            exec 9>/tmp/gema-deploy.lock
+            flock -w 300 9
+
+            echo "--> Desplegando SpartanGames-Notifications-Alert en AlphaVPS..."
+            cd /var/www/SpartanGames-Notifications-Alert
+            df -h /
+            git fetch --depth 1 origin main
+            git reset --hard origin/main
+
+            docker compose -f docker-compose.prod.yml build
+            if ! docker compose -f docker-compose.prod.yml up -d; then
+              echo "ERROR al levantar contenedores:"
+              docker compose -f docker-compose.prod.yml ps -a
+              docker compose -f docker-compose.prod.yml logs --tail=60 argos-backend argos-frontend || true
+              exit 1
+            fi
+
+            docker image prune -f >/dev/null 2>&1 || true
+            docker builder prune -f --keep-storage=4GB >/dev/null 2>&1 || true
+
+            for i in $(seq 1 20); do
+              if curl -sf http://127.0.0.1:8005/health && curl -sf -o /dev/null http://127.0.0.1:3005/; then
+                echo ""
+                docker compose -f docker-compose.prod.yml ps
+                exit 0
+              fi
+              sleep 2
+            done
+
+            echo "ERROR: Argos Desk no respondio en 8005/3005"
+            docker compose -f docker-compose.prod.yml ps -a
+            docker compose -f docker-compose.prod.yml logs --tail=60 argos-backend argos-frontend || true
+            exit 1
