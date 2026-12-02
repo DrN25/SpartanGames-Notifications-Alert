@@ -1,9 +1,11 @@
 """Endpoints for ranked deal opportunities, score breakdown, and summary stats."""
 
+from datetime import timedelta
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import asc, desc, func, select
 from sqlalchemy.orm import Session
 
+from app.connectors.deltron import _as_utc
 from app.db.models import Distributor, DistributorListing, MasterProduct, PriceSnapshot, ProductImage
 from app.db.session import get_db
 from app.intelligence.categories import HIGH_PRIORITY_CATEGORIES, is_high_priority_hardware
@@ -13,6 +15,7 @@ from app.intelligence.preferences import (
     score_listing_for_user,
 )
 from app.services.image_pipeline import is_placeholder_image_url
+from app.services.market_history import format_lima_short, lima_date
 
 router = APIRouter(prefix="/api/deals", tags=["deals"])
 
@@ -24,8 +27,67 @@ def load_cached_images_map(db: Session, listing_ids: list[int]) -> dict[int, Pro
     return {img.listing_id: img for img in imgs}
 
 
-def load_sparklines_map(db: Session, listing_ids: list[int], max_points: int = 12) -> dict[int, dict]:
-    """Batch-load recent price & stock trace arrays per listing for compact UI sparklines."""
+_PRICE_DIFF_EPSILON = 0.01
+_RECENT_CHANGE_WINDOW = timedelta(hours=72)
+
+
+def _compute_price_change_signal(
+    price_points: list[tuple[object, float]],
+) -> dict:
+    """
+    Compare latest effective price against the most recent distinct price when the transition
+    occurred within the last 72h (avoiding false 'unchanged' when change happened earlier today/yesterday).
+    """
+    if len(price_points) < 2:
+        return {
+            "status": "unchanged",
+            "delta_usd": 0.0,
+            "delta_pct": 0.0,
+            "ref_price": price_points[-1][1] if price_points else None,
+            "ref_date_lima": format_lima_short(price_points[-1][0]) if price_points else None,
+            "changed_at_lima": None,
+            "points_count": len(price_points),
+        }
+
+    curr_at = _as_utc(price_points[-1][0])
+    curr_price = float(price_points[-1][1])
+    streak_start_at = curr_at
+    prior_ref: tuple[object, float] | None = None
+    for ts, price in reversed(price_points[:-1]):
+        if abs(float(price) - curr_price) >= _PRICE_DIFF_EPSILON:
+            prior_ref = (ts, float(price))
+            break
+        streak_start_at = _as_utc(ts) or streak_start_at
+
+    if prior_ref is not None and curr_at is not None and streak_start_at is not None:
+        ref_at = _as_utc(prior_ref[0])
+        ref_price = prior_ref[1]
+        if (curr_at - streak_start_at) <= _RECENT_CHANGE_WINDOW:
+            delta_usd = round(curr_price - ref_price, 2)
+            delta_pct = round(((curr_price - ref_price) / ref_price) * 100.0, 2) if ref_price > 0 else 0.0
+            return {
+                "status": "dropped" if delta_usd < 0 else "increased",
+                "delta_usd": delta_usd,
+                "delta_pct": delta_pct,
+                "ref_price": round(ref_price, 2),
+                "ref_date_lima": format_lima_short(ref_at),
+                "changed_at_lima": format_lima_short(streak_start_at),
+                "points_count": len(price_points),
+            }
+
+    return {
+        "status": "unchanged",
+        "delta_usd": 0.0,
+        "delta_pct": 0.0,
+        "ref_price": round(curr_price, 2),
+        "ref_date_lima": format_lima_short(price_points[-2][0]),
+        "changed_at_lima": None,
+        "points_count": len(price_points),
+    }
+
+
+def load_sparklines_map(db: Session, listing_ids: list[int], max_points: int = 14) -> dict[int, dict]:
+    """Batch-load recent price & stock trace arrays and dated price-change signal per listing."""
     if not listing_ids:
         return {}
     rows = db.execute(
@@ -34,23 +96,37 @@ def load_sparklines_map(db: Session, listing_ids: list[int], max_points: int = 1
             PriceSnapshot.effective_price,
             PriceSnapshot.stock_total,
             PriceSnapshot.stock_arequipa,
+            PriceSnapshot.captured_at,
         )
         .where(PriceSnapshot.listing_id.in_(listing_ids))
-        .order_by(asc(PriceSnapshot.captured_at))
+        .order_by(asc(PriceSnapshot.captured_at), asc(PriceSnapshot.id))
     ).all()
 
-    grouped: dict[int, dict[str, list]] = {}
-    for lid, eff, stock_tot, stock_aqp in rows:
+    grouped: dict[int, dict] = {}
+    for lid, eff, stock_tot, stock_aqp, captured_at in rows:
         bucket = grouped.setdefault(
-            lid, {"price_trend": [], "stock_trend": [], "aqp_trend": []}
+            lid,
+            {
+                "price_trend": [],
+                "price_trend_dates": [],
+                "stock_trend": [],
+                "aqp_trend": [],
+                "_price_points": [],
+            },
         )
         if eff is not None:
-            bucket["price_trend"].append(round(float(eff), 2))
+            eff_val = round(float(eff), 2)
+            bucket["price_trend"].append(eff_val)
+            bucket["price_trend_dates"].append(format_lima_short(captured_at) or "")
+            bucket["_price_points"].append((captured_at, eff_val))
         bucket["stock_trend"].append(int(stock_tot or 0))
         bucket["aqp_trend"].append(int(stock_aqp or 0))
 
     for bucket in grouped.values():
+        pts = bucket.pop("_price_points")
+        bucket["price_change"] = _compute_price_change_signal(pts)
         bucket["price_trend"] = bucket["price_trend"][-max_points:]
+        bucket["price_trend_dates"] = bucket["price_trend_dates"][-max_points:]
         bucket["stock_trend"] = bucket["stock_trend"][-max_points:]
         bucket["aqp_trend"] = bucket["aqp_trend"][-max_points:]
     return grouped
@@ -115,6 +191,8 @@ def _serialize_listing(
         "synced_at": listing.latest_synced_at.isoformat() if listing.latest_synced_at else None,
         "competitor": competitor,
         "price_trend": (sparklines or {}).get("price_trend", []),
+        "price_trend_dates": (sparklines or {}).get("price_trend_dates", []),
+        "price_change": (sparklines or {}).get("price_change"),
         "stock_trend": (sparklines or {}).get("stock_trend", []),
         "aqp_trend": (sparklines or {}).get("aqp_trend", []),
     }

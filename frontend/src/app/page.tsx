@@ -26,10 +26,12 @@ import {
   DashboardStats,
   DealItem,
   ImageStatsResponse,
+  PriceChangeSignal,
   SyncStatusResponse,
 } from "@/lib/api";
 import { ScoreBadge } from "@/components/ScoreBadge";
 import { ProductDetailModal } from "@/components/ProductDetailModal";
+import { StockDistributionBar } from "@/components/StockDistributionBar";
 import { SyncConfirmModal } from "@/components/SyncConfirmModal";
 import { PENDING_UI_ACTION_KEY, useWorkspace } from "@/components/AssistantDrawer";
 import { useDebouncedSearch } from "@/lib/useDebouncedSearch";
@@ -57,29 +59,208 @@ const SORT_OPTIONS = [
   { value: "price_asc", label: "Menor precio USD" },
 ];
 
-function MiniTrendSparkline({
-  priceTrend,
-  stockTrend,
-}: {
-  priceTrend?: number[];
-  stockTrend?: number[];
-}) {
-  const prices = priceTrend && priceTrend.length > 0 ? priceTrend : [];
-  const stocks = stockTrend && stockTrend.length > 0 ? stockTrend : [];
-  const series = prices.length >= 2 ? prices : stocks.length >= 2 ? stocks : prices.length === 1 ? [prices[0], prices[0]] : [];
+function cleanPromoCopy(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return raw
+    .replace(/\uFFFD|ï¿½/g, "·")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
 
-  if (series.length < 2) {
-    return (
-      <div className="flex items-center justify-between rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ink-muted)]">
-        <span>Trazabilidad</span>
-        <span className="font-mono">Base inicial</span>
-      </div>
-    );
+function formatLimaTimestamp(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.toLocaleString("es-PE", {
+    timeZone: "America/Lima",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function getPromoMeta(promoType: string | null | undefined, minQty: number) {
+  switch (promoType) {
+    case "UNIT_DISCOUNT":
+      return {
+        label: "Oferta unitaria (1+ u.)",
+        tone: "border-emerald-500/40 bg-emerald-50 text-emerald-800",
+        dot: "bg-emerald-600",
+      };
+    case "GIFT_INCLUDED":
+      return {
+        label: "Incluye regalo (1+ u.)",
+        tone: "border-teal-500/40 bg-teal-50 text-teal-800",
+        dot: "bg-teal-600",
+      };
+    case "VOLUME_TIER":
+      return {
+        label: `Escala volumen (mín. ${minQty} u.)`,
+        tone: "border-amber-500/45 bg-amber-50 text-amber-900",
+        dot: "bg-amber-600",
+      };
+    case "BUNDLE_COMBO":
+      return {
+        label: `Combo requerido (${minQty}+ u.)`,
+        tone: "border-orange-500/45 bg-orange-50 text-orange-900",
+        dot: "bg-orange-600",
+      };
+    case "PRICE_HIGHER_GIFT":
+      return {
+        label: "Promo con obsequio",
+        tone: "border-amber-500/40 bg-amber-50 text-amber-900",
+        dot: "bg-amber-600",
+      };
+    default:
+      return {
+        label: "Sin promoción activa",
+        tone: "border-[var(--border-subtle)] bg-[var(--bg-well)] text-[var(--ink-secondary)]",
+        dot: "bg-[var(--ink-muted)]",
+      };
+  }
+}
+
+function OfferOriginBox({ item }: { item: DealItem }) {
+  const promoMeta = getPromoMeta(item.promo_type, item.promo_min_qty);
+  const promoCopy = cleanPromoCopy(item.promo_text);
+  const distName = item.distributor.toUpperCase();
+  const isUnitPromoApplied =
+    (item.promo_type === "UNIT_DISCOUNT" || item.promo_type === "GIFT_INCLUDED") &&
+    item.price_promo !== null &&
+    item.price_regular !== null &&
+    item.price_promo > 0 &&
+    item.price_promo < item.price_regular;
+  const isVolumeOrCombo =
+    item.promo_type === "VOLUME_TIER" || item.promo_type === "BUNDLE_COMBO";
+
+  let priceOrigin = `Tarifa regular de catálogo (${distName})`;
+  if (isUnitPromoApplied) {
+    priceOrigin = `Precio promo unitario (${distName} · /api/catalogo)`;
+  } else if (isVolumeOrCombo) {
+    priceOrigin = `Tarifa regular 1 u. (${distName}); promo aplica con ${item.promo_min_qty}+ u./combo`;
+  } else if (item.promo_type === "GIFT_INCLUDED" && item.effective_price !== null) {
+    priceOrigin = `Precio catálogo + obsequio (${distName})`;
   }
 
-  const w = 112;
-  const h = 24;
-  const pad = 3;
+  const syncedLabel = formatLimaTimestamp(item.synced_at);
+  const histDropPct = Number(item.score_breakdown?.hist_drop_pct ?? 0);
+
+  return (
+    <div className="flex h-full flex-col justify-between gap-2.5 p-3.5 bg-[var(--bg-surface)]">
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+            <Tag className="h-3 w-3" aria-hidden="true" />
+            <span>Oferta y campaña</span>
+          </span>
+          <span
+            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${promoMeta.tone}`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${promoMeta.dot}`} />
+            <span>{promoMeta.label}</span>
+          </span>
+        </div>
+
+        {promoCopy ? (
+          <p
+            title={promoCopy}
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)]/60 px-2.5 py-1.5 text-[11px] leading-snug text-[var(--ink-primary)] line-clamp-3"
+          >
+            {promoCopy}
+          </p>
+        ) : (
+          <p className="rounded-md border border-dashed border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] leading-snug text-[var(--ink-muted)]">
+            Producto sin campaña promocional vigente en este corte.
+          </p>
+        )}
+
+        {isVolumeOrCombo &&
+          item.price_promo !== null &&
+          item.price_promo > 0 &&
+          item.price_regular !== null &&
+          item.price_promo < item.price_regular && (
+            <div className="rounded border border-amber-500/35 bg-amber-50/70 px-2 py-1 font-mono text-[10px] text-amber-900 tabular-nums">
+              Tarifa lote promo: ${item.price_promo.toFixed(2)} USD (desde {item.promo_min_qty} u.)
+            </div>
+          )}
+      </div>
+
+      <div className="space-y-1 border-t border-[var(--border-subtle)] pt-2 text-[10px]">
+        <div className="font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+          Origen del precio
+        </div>
+        <div className="leading-snug text-[var(--ink-secondary)]">
+          {priceOrigin}
+        </div>
+        {histDropPct >= 1 && (
+          <div className="font-mono font-medium text-emerald-700 tabular-nums">
+            -{histDropPct.toFixed(1)}% frente a mediana 30d
+          </div>
+        )}
+        {item.competitor && item.competitor.effective_price !== null && (
+          <div className="font-mono text-[var(--ink-secondary)] tabular-nums">
+            Comp. {item.competitor.distributor.toUpperCase()}: $
+            {item.competitor.effective_price.toFixed(2)} USD
+          </div>
+        )}
+        {syncedLabel && (
+          <div className="font-mono text-[var(--ink-muted)] tabular-nums">
+            Corte: {syncedLabel} (Lima)
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function MiniTrendSparkline({
+  priceTrend,
+  priceTrendDates,
+  priceChange,
+}: {
+  priceTrend?: number[];
+  priceTrendDates?: string[];
+  priceChange?: PriceChangeSignal | null;
+}) {
+  const prices = priceTrend && priceTrend.length > 0 ? priceTrend : [];
+  const status = priceChange?.status ?? "unchanged";
+  const pointsCount = priceChange?.points_count ?? prices.length;
+  const series =
+    prices.length >= 2
+      ? prices
+      : prices.length === 1
+        ? [prices[0], prices[0]]
+        : [1, 1];
+
+  const palette =
+    status === "dropped"
+      ? {
+          box: "border-emerald-500/60 bg-emerald-50/90",
+          title: "text-emerald-800",
+          sub: "text-emerald-700",
+          stroke: "#059669",
+          dot: "#047857",
+        }
+      : status === "increased"
+        ? {
+            box: "border-red-500/60 bg-red-50/90",
+            title: "text-red-800",
+            sub: "text-red-700",
+            stroke: "#dc2626",
+            dot: "#b91c1c",
+          }
+        : {
+            box: "border-orange-400/70 bg-orange-50/85",
+            title: "text-orange-800",
+            sub: "text-orange-700",
+            stroke: "#ea580c",
+            dot: "#c2410c",
+          };
+
+  const w = 104;
+  const h = 28;
+  const pad = 4;
   const minVal = Math.min(...series);
   const maxVal = Math.max(...series);
   const spread = maxVal - minVal;
@@ -93,36 +274,42 @@ function MiniTrendSparkline({
     return `${x.toFixed(1)},${y.toFixed(1)}`;
   });
 
-  const latestPrice = prices[prices.length - 1];
-  const firstPrice = prices[0];
-  const latestStock = stocks[stocks.length - 1];
-  const firstStock = stocks[0];
-  const priceDelta =
-    prices.length >= 2 ? latestPrice - firstPrice : 0;
-  const stockDelta =
-    stocks.length >= 2 ? latestStock - firstStock : 0;
+  let headline = "Sin cambios";
+  let subline = pointsCount >= 2 ? `${pointsCount} capturas · estable` : "Base inicial (1 captura)";
 
-  let trendText = `${series.length} capturas · Estable`;
-  let trendTone = "text-[var(--ink-muted)]";
-  if (Math.abs(priceDelta) >= 0.01) {
-    trendText =
-      priceDelta < 0
-        ? `Bajó $${Math.abs(priceDelta).toFixed(2)}`
-        : `Subió +$${priceDelta.toFixed(2)}`;
-    trendTone = priceDelta < 0 ? "text-[var(--emerald-signal)]" : "text-[var(--amber-signal)]";
-  } else if (stockDelta !== 0) {
-    trendText = `Stock ${stockDelta > 0 ? "+" : ""}${stockDelta} u.`;
-    trendTone = stockDelta > 0 ? "text-[var(--emerald-signal)]" : "text-[var(--amber-signal)]";
+  if (status === "dropped" && priceChange) {
+    const absUsd = Math.abs(priceChange.delta_usd);
+    const absPct = Math.abs(priceChange.delta_pct);
+    headline = `Bajó -$${absUsd.toFixed(2)} (-${absPct.toFixed(1)}%)`;
+    subline = priceChange.ref_date_lima
+      ? `vs ${priceChange.ref_date_lima} ($${(priceChange.ref_price ?? 0).toFixed(2)})`
+      : "Más barato que antes";
+  } else if (status === "increased" && priceChange) {
+    headline = `Subió +$${priceChange.delta_usd.toFixed(2)} (+${priceChange.delta_pct.toFixed(1)}%)`;
+    subline = priceChange.ref_date_lima
+      ? `vs ${priceChange.ref_date_lima} ($${(priceChange.ref_price ?? 0).toFixed(2)})`
+      : "Más caro que antes";
   }
 
+  const tooltipText =
+    prices.length >= 2 && priceTrendDates && priceTrendDates.length === prices.length
+      ? `${priceTrendDates[0]}: $${prices[0].toFixed(2)} → ${priceTrendDates[priceTrendDates.length - 1]}: $${prices[prices.length - 1].toFixed(2)}`
+      : headline;
+
   return (
-    <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+    <div
+      title={tooltipText}
+      className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 ${palette.box}`}
+    >
       <div className="min-w-0">
-        <div className="text-[10px] uppercase tracking-wide text-[var(--ink-muted)]">
-          Pulso histórico
+        <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+          Tendencia vs ant.
         </div>
-        <div className={`truncate font-mono text-[11px] font-medium tabular-nums ${trendTone}`}>
-          {trendText}
+        <div className={`truncate font-mono text-[11px] font-bold tabular-nums ${palette.title}`}>
+          {headline}
+        </div>
+        <div className={`truncate font-mono text-[10px] tabular-nums ${palette.sub}`}>
+          {subline}
         </div>
       </div>
       <svg
@@ -134,8 +321,8 @@ function MiniTrendSparkline({
       >
         <polyline
           fill="none"
-          stroke={priceDelta > 0 ? "#925204" : "#0B6E4F"}
-          strokeWidth="1.8"
+          stroke={palette.stroke}
+          strokeWidth="2.4"
           strokeLinecap="round"
           strokeLinejoin="round"
           points={points.join(" ")}
@@ -143,8 +330,8 @@ function MiniTrendSparkline({
         <circle
           cx={points[points.length - 1].split(",")[0]}
           cy={points[points.length - 1].split(",")[1]}
-          r="2.4"
-          fill={priceDelta > 0 ? "#925204" : "#0B6E4F"}
+          r="3.2"
+          fill={palette.dot}
         />
       </svg>
     </div>
@@ -822,20 +1009,15 @@ export default function OpportunitiesPage() {
               ? Math.round((discountUsd / (item.price_regular as number)) * 100)
               : 0;
 
-            const totalStock = Math.max(0, item.stock_total);
-            const aqpPct = totalStock > 0 ? Math.round((item.stock_arequipa / totalStock) * 100) : 0;
-            const limaPct = totalStock > 0 ? Math.round((item.stock_lima / totalStock) * 100) : 0;
-            const otherPct = Math.max(0, 100 - aqpPct - limaPct);
-
             return (
               <article
                 key={item.id}
                 style={{ animationDelay: `${Math.min(idx, 7) * 26}ms` }}
-                className="animate-ledger-in ledger-frame workstation-card overflow-hidden flex flex-col md:flex-row"
+                className="animate-ledger-in ledger-frame workstation-card overflow-hidden flex flex-col lg:flex-row"
               >
                 {/* LEFT COLUMN: Clean Large Product Showcase */}
-                <div className="relative flex md:w-44 lg:w-52 shrink-0 flex-col justify-center border-b md:border-b-0 md:border-r border-[var(--border-subtle)] bg-white p-3.5">
-                  <div className="mb-2 flex items-center justify-between gap-1.5 md:hidden">
+                <div className="relative flex md:flex-row lg:flex-col lg:w-44 xl:w-48 shrink-0 flex-col justify-center border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)] bg-white p-3.5">
+                  <div className="mb-2 flex items-center justify-between gap-1.5 lg:hidden">
                     <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-well)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-[var(--ink-primary)]">
                       {item.distributor}
                     </span>
@@ -846,7 +1028,7 @@ export default function OpportunitiesPage() {
                     type="button"
                     onClick={() => setSelectedListingId(item.id)}
                     aria-label={`Ver ficha de ${item.title}`}
-                    className="group flex h-32 md:h-36 w-full items-center justify-center overflow-hidden rounded-md"
+                    className="group flex h-32 lg:h-36 w-full items-center justify-center overflow-hidden rounded-md"
                   >
                     {item.local_image_url || item.image_url ? (
                       <img
@@ -860,7 +1042,7 @@ export default function OpportunitiesPage() {
                     )}
                   </button>
 
-                  <div className="mt-2 hidden md:flex items-center justify-between text-[10px] font-mono text-[var(--ink-muted)]">
+                  <div className="mt-2 hidden lg:flex items-center justify-between text-[10px] font-mono text-[var(--ink-muted)]">
                     <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-well)] px-1.5 py-0.5 font-semibold uppercase text-[var(--ink-primary)]">
                       {item.distributor}
                     </span>
@@ -868,11 +1050,11 @@ export default function OpportunitiesPage() {
                   </div>
                 </div>
 
-                {/* CENTER COLUMN: Specs, Badges & Visual Proportional Hub Bar */}
+                {/* CENTER COLUMN: Specs, Badges & Taller Segmented Hub Stock Bar */}
                 <div className="min-w-0 flex-1 flex flex-col justify-between gap-3 p-4">
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <div className="hidden md:block">
+                      <div className="hidden lg:block">
                         <ScoreBadge score={item.deal_score} compact />
                       </div>
                       {profileConfidencePct > 0 &&
@@ -906,12 +1088,6 @@ export default function OpportunitiesPage() {
                           {item.category_name}
                         </span>
                       )}
-                      {item.promo_type && (
-                        <span className="inline-flex items-center gap-1 rounded border border-[var(--amber-border)] bg-[var(--amber-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--amber-signal)]">
-                          <Tag className="h-3 w-3" aria-hidden="true" />
-                          <span>Mín. {item.promo_min_qty}u</span>
-                        </span>
-                      )}
                     </div>
 
                     <button
@@ -935,102 +1111,68 @@ export default function OpportunitiesPage() {
                     </div>
                   </div>
 
-                  {/* Proportional Visual Stock Diagram */}
-                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-well)]/60 p-2.5 space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
-                        <span className="inline-flex items-center gap-1 font-semibold text-[var(--hub-aqp-ink)]">
-                          <span className="h-2 w-2 rounded-full bg-[var(--hub-aqp)]" />
-                          AQP: {item.stock_arequipa} u.
-                        </span>
-                        <span className="inline-flex items-center gap-1 font-semibold text-[var(--hub-lima-ink)]">
-                          <span className="h-2 w-2 rounded-full bg-[var(--hub-lima)]" />
-                          Lima: {item.stock_lima} u.
-                        </span>
-                        {item.stock_other > 0 && (
-                          <span className="inline-flex items-center gap-1 font-semibold text-[var(--hub-other-ink)]">
-                            <span className="h-2 w-2 rounded-full bg-[var(--hub-other)]" />
-                            Otras: {item.stock_other} u.
+                  {/* Proportional Visual Stock Diagram (Taller + Segmented) */}
+                  <StockDistributionBar
+                    stockArequipa={item.stock_arequipa}
+                    stockLima={item.stock_lima}
+                    stockOther={item.stock_other}
+                    stockTotal={item.stock_total}
+                  />
+                </div>
+
+                {/* RIGHT GROUP: Offer/Origin Box (left) + Price/Sparkline/Actions (right) */}
+                <div className="flex flex-col md:flex-row lg:w-[492px] xl:w-[540px] shrink-0 border-t lg:border-t-0 lg:border-l border-[var(--border-subtle)]">
+                  <div className="md:w-1/2 lg:w-[238px] xl:w-[260px] shrink-0 border-b md:border-b-0 md:border-r border-[var(--border-subtle)]">
+                    <OfferOriginBox item={item} />
+                  </div>
+
+                  {/* RIGHT COLUMN: Price, Net Savings, Semantic Sparkline & Actions */}
+                  <div className="md:w-1/2 lg:w-[254px] xl:w-[280px] shrink-0 bg-[var(--bg-well)]/40 p-3.5 flex flex-col justify-between gap-2.5">
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-baseline gap-2">
+                            <span className="font-mono text-2xl font-bold tabular-nums text-[var(--ink-primary)]">
+                              {item.effective_price !== null
+                                ? `$${item.effective_price.toFixed(2)}`
+                                : "S/D"}
+                            </span>
+                            {hasDiscount && (
+                              <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)] line-through">
+                                ${item.price_regular?.toFixed(2)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
+                            {item.fx_rate_pen && item.effective_price !== null
+                              ? `Ref. S/ ${(item.effective_price * item.fx_rate_pen).toFixed(2)} + IGV`
+                              : "USD + IGV mayorista"}
+                          </div>
+                        </div>
+
+                        {discountPct > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded border border-[var(--emerald-border)] bg-[var(--emerald-soft)] px-2 py-0.5 font-mono text-xs font-bold tabular-nums text-[var(--emerald-signal)]">
+                            <TrendingDown className="h-3 w-3" aria-hidden="true" />
+                            -{discountPct}%
                           </span>
                         )}
                       </div>
-                      <span className="font-mono font-bold tabular-nums text-[var(--ink-primary)]">
-                        Total: {item.stock_total} u.
-                      </span>
-                    </div>
 
-                    <div className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-                      {aqpPct > 0 && (
-                        <div
-                          style={{ width: `${aqpPct}%` }}
-                          className="bg-[var(--hub-aqp)]"
-                          title={`Arequipa: ${item.stock_arequipa} u.`}
-                        />
-                      )}
-                      {limaPct > 0 && (
-                        <div
-                          style={{ width: `${limaPct}%` }}
-                          className="bg-[var(--hub-lima)]"
-                          title={`Lima: ${item.stock_lima} u.`}
-                        />
-                      )}
-                      {otherPct > 0 && (
-                        <div
-                          style={{ width: `${otherPct}%` }}
-                          className="bg-[var(--hub-other)]"
-                          title={`Otras sedes: ${item.stock_other} u.`}
-                        />
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* RIGHT COLUMN: Price, Net Savings, Sparkline & Actions */}
-                <div className="md:w-72 lg:w-80 shrink-0 border-t md:border-t-0 md:border-l border-[var(--border-subtle)] bg-[var(--bg-well)]/40 p-4 flex flex-col justify-between gap-3">
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-baseline gap-2">
-                          <span className="font-mono text-2xl font-bold tabular-nums text-[var(--ink-primary)]">
-                            {item.effective_price !== null
-                              ? `$${item.effective_price.toFixed(2)}`
-                              : "S/D"}
-                          </span>
-                          {hasDiscount && (
-                            <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)] line-through">
-                              ${item.price_regular?.toFixed(2)}
-                            </span>
-                          )}
+                      {discountUsd > 0 && (
+                        <div className="rounded border border-[var(--emerald-border)] bg-[var(--emerald-soft)]/70 px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums text-[var(--emerald-signal)]">
+                          Ahorro: -${discountUsd.toFixed(2)} USD
+                          {item.fx_rate_pen
+                            ? ` (S/ ${(discountUsd * item.fx_rate_pen).toFixed(2)})`
+                            : ""}
                         </div>
-                        <div className="font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
-                          {item.fx_rate_pen && item.effective_price !== null
-                            ? `Ref. S/ ${(item.effective_price * item.fx_rate_pen).toFixed(2)} + IGV`
-                            : "USD + IGV mayorista"}
-                        </div>
-                      </div>
-
-                      {discountPct > 0 && (
-                        <span className="inline-flex items-center gap-0.5 rounded border border-[var(--emerald-border)] bg-[var(--emerald-soft)] px-2 py-0.5 font-mono text-xs font-bold tabular-nums text-[var(--emerald-signal)]">
-                          <TrendingDown className="h-3 w-3" aria-hidden="true" />
-                          -{discountPct}%
-                        </span>
                       )}
+
+                      <MiniTrendSparkline
+                        priceTrend={item.price_trend}
+                        priceTrendDates={item.price_trend_dates}
+                        priceChange={item.price_change}
+                      />
                     </div>
-
-                    {discountUsd > 0 && (
-                      <div className="rounded border border-[var(--emerald-border)] bg-[var(--emerald-soft)]/70 px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums text-[var(--emerald-signal)]">
-                        Ahorro directo: -${discountUsd.toFixed(2)} USD
-                        {item.fx_rate_pen
-                          ? ` (S/ ${(discountUsd * item.fx_rate_pen).toFixed(2)})`
-                          : ""}
-                      </div>
-                    )}
-
-                    <MiniTrendSparkline
-                      priceTrend={item.price_trend}
-                      stockTrend={item.stock_trend}
-                    />
-                  </div>
 
                   {/* Card Actions */}
                   <div className="flex items-center justify-between gap-2 pt-1">
@@ -1097,6 +1239,7 @@ export default function OpportunitiesPage() {
                       </a>
                     )}
                   </div>
+                </div>
                 </div>
               </article>
             );

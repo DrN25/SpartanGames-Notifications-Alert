@@ -21,6 +21,7 @@ import { api, DealItem, HistoryPoint, PriceSummary, StockSummary } from "@/lib/a
 import { ScoreBadge } from "@/components/ScoreBadge";
 import { PriceHistoryChart } from "@/components/PriceHistoryChart";
 import { StockHistoryChart } from "@/components/StockHistoryChart";
+import { StockDistributionBar } from "@/components/StockDistributionBar";
 import { useWorkspace } from "@/components/AssistantDrawer";
 
 interface ProductDetailModalProps {
@@ -257,11 +258,6 @@ export function ProductDetailModal({
     discountUsd > 0 && item?.price_regular
       ? Math.round((discountUsd / item.price_regular) * 100)
       : 0;
-
-  const totalStock = Math.max(0, item?.stock_total ?? 0);
-  const aqpPct = totalStock > 0 ? Math.round(((item?.stock_arequipa ?? 0) / totalStock) * 100) : 0;
-  const limaPct = totalStock > 0 ? Math.round(((item?.stock_lima ?? 0) / totalStock) * 100) : 0;
-  const otherPct = Math.max(0, 100 - aqpPct - limaPct);
 
   return (
     <div
@@ -754,55 +750,14 @@ export function ProductDetailModal({
                 {activeTab === "warehouses" && (
                   <div key="tab-warehouses" className="animate-tab-in space-y-3.5">
                     {/* Proportional Visual Stock Diagram */}
-                    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-[var(--ink-primary)]">
-                          Distribución proporcional del inventario
-                        </span>
-                        <span className="font-mono font-bold tabular-nums text-[var(--ink-primary)]">
-                          {item.stock_total} u. totales
-                        </span>
-                      </div>
-
-                      <div className="flex h-3 w-full overflow-hidden rounded-full bg-[var(--bg-well)]">
-                        {aqpPct > 0 && (
-                          <div
-                            style={{ width: `${aqpPct}%` }}
-                            title={`Arequipa: ${item.stock_arequipa} u. (${aqpPct}%)`}
-                            className="bg-[var(--hub-aqp)] transition-all duration-300"
-                          />
-                        )}
-                        {limaPct > 0 && (
-                          <div
-                            style={{ width: `${limaPct}%` }}
-                            title={`Lima: ${item.stock_lima} u. (${limaPct}%)`}
-                            className="bg-[var(--hub-lima)] transition-all duration-300"
-                          />
-                        )}
-                        {otherPct > 0 && (
-                          <div
-                            style={{ width: `${otherPct}%` }}
-                            title={`Otras sedes: ${item.stock_other} u. (${otherPct}%)`}
-                            className="bg-[var(--hub-other)] transition-all duration-300"
-                          />
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
-                        <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--hub-aqp-ink)]">
-                          <span className="h-2 w-2 rounded-full bg-[var(--hub-aqp)]" />
-                          Arequipa: {item.stock_arequipa} u. ({aqpPct}%)
-                        </span>
-                        <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--hub-lima-ink)]">
-                          <span className="h-2 w-2 rounded-full bg-[var(--hub-lima)]" />
-                          Lima: {item.stock_lima} u. ({limaPct}%)
-                        </span>
-                        <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--hub-other-ink)]">
-                          <span className="h-2 w-2 rounded-full bg-[var(--hub-other)]" />
-                          Provincia: {item.stock_other} u. ({otherPct}%)
-                        </span>
-                      </div>
-                    </div>
+                    <StockDistributionBar
+                      stockArequipa={item.stock_arequipa}
+                      stockLima={item.stock_lima}
+                      stockOther={item.stock_other}
+                      stockTotal={item.stock_total}
+                      showPercentagesInLegend
+                      headerLabel="Distribución proporcional del inventario"
+                    />
 
                     {/* Structured Warehouse Table */}
                     <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]">

@@ -31,22 +31,22 @@
   --cobalt-soft: #edf3fc;
   --cobalt-border: #c4d8f6;
 
-  /* Exclusive Warehouse / Hub Semantic Palette (distinct from green savings & gray borders) */
-  --hub-aqp: #c84b11;
-  --hub-aqp-solid: #b5400b;
-  --hub-aqp-ink: #9e3607;
-  --hub-aqp-soft: #fef2ec;
-  --hub-aqp-border: #f5c3a9;
+  /* Exclusive Warehouse / Hub Semantic Palette (high hue + luminance separation across AQP, Lima, Other) */
+  --hub-aqp: #ea580c;
+  --hub-aqp-solid: #c2410c;
+  --hub-aqp-ink: #9a3412;
+  --hub-aqp-soft: #fff4ed;
+  --hub-aqp-border: #fdba74;
 
-  --hub-lima: #1d5bd6;
-  --hub-lima-ink: #16449f;
-  --hub-lima-soft: #edf3fd;
-  --hub-lima-border: #bed3f7;
+  --hub-lima: #1d4ed8;
+  --hub-lima-ink: #1e3a8a;
+  --hub-lima-soft: #eff6ff;
+  --hub-lima-border: #93c5fd;
 
-  --hub-other: #7839c7;
-  --hub-other-ink: #5e28a3;
-  --hub-other-soft: #f5f0fd;
-  --hub-other-border: #d9c4f7;
+  --hub-other: #eab308;
+  --hub-other-ink: #854d0e;
+  --hub-other-soft: #fefce8;
+  --hub-other-border: #fde047;
 
   --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-exit: cubic-bezier(0.55, 0.055, 0.675, 0.19);

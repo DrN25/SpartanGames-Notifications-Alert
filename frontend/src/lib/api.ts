@@ -19,6 +19,16 @@ export interface CompetitorOffer {
   stock_total: number;
 }
 
+export interface PriceChangeSignal {
+  status: "dropped" | "unchanged" | "increased";
+  delta_usd: number;
+  delta_pct: number;
+  ref_price: number | null;
+  ref_date_lima: string | null;
+  changed_at_lima: string | null;
+  points_count: number;
+}
+
 export interface DealItem {
   id: number;
   distributor: string;
@@ -60,6 +70,8 @@ export interface DealItem {
   synced_at: string | null;
   competitor: CompetitorOffer | null;
   price_trend?: number[];
+  price_trend_dates?: string[];
+  price_change?: PriceChangeSignal | null;
   stock_trend?: number[];
   aqp_trend?: number[];
 }

@@ -306,3 +306,42 @@ def test_multitoken_and_minicode_search_across_deals_and_catalog():
     assert r_mini["total"] == 1
     assert r_mini["items"][0]["dist_sku"] == "NBASX1504VBQ569"
 
+
+def test_price_change_signal_avoids_false_unchanged_and_tracks_drops_and_increases():
+    from datetime import datetime, timedelta, timezone
+    from app.api.routes_deals import _compute_price_change_signal
+
+    t0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    # Dropped yesterday afternoon and stayed at lower price today -> still 'dropped' (green) within 72h
+    sig_drop = _compute_price_change_signal(
+        [
+            (t0, 520.0),
+            (t0 + timedelta(hours=11), 480.0),
+            (t0 + timedelta(hours=20), 480.0),
+        ]
+    )
+    assert sig_drop["status"] == "dropped"
+    assert sig_drop["delta_usd"] == -40.0
+    assert sig_drop["ref_price"] == 520.0
+
+    # Price climbed above previous day -> 'increased' (red)
+    sig_inc = _compute_price_change_signal(
+        [
+            (t0, 480.0),
+            (t0 + timedelta(hours=20), 530.0),
+        ]
+    )
+    assert sig_inc["status"] == "increased"
+    assert sig_inc["delta_usd"] == 50.0
+
+    # Constant price across captures or older than 72h -> 'unchanged' (orange)
+    sig_flat = _compute_price_change_signal(
+        [
+            (t0, 500.0),
+            (t0 + timedelta(hours=20), 500.0),
+        ]
+    )
+    assert sig_flat["status"] == "unchanged"
+    assert sig_flat["delta_usd"] == 0.0
+
+
