@@ -75,6 +75,7 @@ interface ChatMessageItem {
   actions?: ChatActionItem[];
   sourceLabel?: string;
   usedTools?: string[];
+  toolLabels?: Record<string, string>;
   fallbackReason?: string | null;
 }
 
@@ -88,6 +89,7 @@ const WELCOME_MESSAGE: ChatMessageItem = {
 
 const QUICK_PROMPTS = [
   "Top RAM y Gráficas en Arequipa",
+  "¿Qué novedades hubo hoy vs ayer?",
   "Ofertas unitarias destacadas (60+)",
   "¿Qué preferencias aprendiste de mí?",
   "Estado de alertas y cuota Deltron",
@@ -96,6 +98,7 @@ const QUICK_PROMPTS = [
 const TOOL_LABELS: Record<string, string> = {
   search_deals: "Búsqueda BD",
   get_product_detail: "Ficha técnica",
+  get_daily_changes: "Novedades vs ayer",
   compare_products: "Comparativa",
   get_inventory_summary: "Resumen inventario",
   get_sync_and_quota_status: "Cuota Deltron",
@@ -550,6 +553,7 @@ function AssistantDrawer({
                   rows: m.products,
                   actions: m.actions,
                   usedTools: m.used_tools,
+                  toolLabels: m.tool_labels,
                   sourceLabel:
                     m.role === "assistant"
                       ? m.mode === "openrouter"
@@ -791,6 +795,7 @@ function AssistantDrawer({
           rows: resp.products,
           actions: resp.actions,
           usedTools: resp.used_tools,
+          toolLabels: resp.tool_labels,
           fallbackReason: resp.fallback_reason,
           sourceLabel:
             resp.mode === "openrouter"
@@ -1002,7 +1007,7 @@ function AssistantDrawer({
                             className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-well)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]"
                           >
                             <Wrench className="h-2.5 w-2.5 text-[var(--emerald-signal)]" aria-hidden="true" />
-                            <span>{TOOL_LABELS[toolName] || toolName}</span>
+                            <span>{msg.toolLabels?.[toolName] || TOOL_LABELS[toolName] || toolName}</span>
                           </span>
                         ))}
                       </div>

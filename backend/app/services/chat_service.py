@@ -1,7 +1,8 @@
-"""Async OpenRouter conversational orchestrator with tool calling, DB persistence, UI actions, and fallback."""
+"""Async OpenRouter conversational orchestrator with declarative tools, temporal awareness, and fallback."""
 
 from __future__ import annotations
 
+from datetime import timedelta
 import json
 import re
 import uuid
@@ -13,22 +14,13 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db.models import ChatMessage, ChatSession
-from app.intelligence.preferences import get_user_profile_summary, record_user_interaction
+from app.intelligence.preferences import record_user_interaction
 from app.services.chat_tools import (
-    CompareProductsArgs,
-    ProductDetailArgs,
-    SearchDealsArgs,
     TOOLS_SPEC,
-    VerifyLiveArgs,
     execute_tool_call,
-    run_compare_products,
-    run_get_alerts_and_rules,
-    run_get_inventory_summary,
-    run_get_product_detail,
-    run_get_sync_and_quota_status,
-    run_search_deals,
-    run_verify_product_live,
+    get_tool_labels,
 )
+from app.services.market_history import lima_now
 
 MAX_TOOL_ROUNDS = 5
 HISTORY_WINDOW = 10
@@ -36,22 +28,41 @@ HISTORY_WINDOW = 10
 SYSTEM_PROMPT = """Eres el copiloto operativo de compras TI de Argos Desk en Perú.
 Reglas clave de negocio y formato:
 1. Precios del catálogo: expresados en USD sin IGV (el 18% se agrega aparte); menciona referencia en soles según tipo de cambio cuando esté disponible.
-2. CERO alucinaciones: nunca inventes SKUs, MPNs, precios ni stock. Ejecuta siempre tus herramientas antes de afirmar datos sobre inventario, trazabilidad, alertas o cuotas.
+2. CERO alucinaciones: nunca inventes SKUs, MPNs, precios, fechas ni stock. Ejecuta siempre tus herramientas antes de afirmar datos sobre inventario, trazabilidad, novedades, alertas o cuotas.
 3. Prioridades de negocio:
-   - Memorias RAM y Tarjetas de Video (GPUs) son de **alta prioridad** (`priority_only=true` en `search_deals`).
+   - Memorias RAM y Tarjetas de Video (GPUs) son de **alta prioridad** (`priority_only=true` en `search_deals` o `get_daily_changes`).
    - Prioriza entrega inmediata en **Arequipa** (sin flete) frente a **Lima** (hub central), detallando stock de ambas sedes.
    - Advierte explícitamente si una promoción exige compra mínima por volumen (`promo_min_qty > 1`) o combo (`BUNDLE_COMBO`), diferenciándola de promos unitarias (`UNIT_DISCOUNT`, `GIFT_INCLUDED`).
 4. Acciones reales disponibles (úsalo con criterio):
-   - **REGLA OBLIGATORIA:** Ante cualquier consulta sobre productos, precios, stock u ofertas (ej. "Top RAM y Gráficas en Arequipa"), **SIEMPRE** ejecuta primero `search_deals`, `compare_products` o `get_product_detail` para obtener cifras reales y mostrar las tarjetas en pantalla. NUNCA respondas solo con `suggest_dashboard_filter`.
-   - Usa `verify_product_live` cuando pidan consultar precio/stock **ahora mismo / en vivo** de un SKU puntual (no consume cupo de `/api/catalogo`).
+   - **REGLA OBLIGATORIA:** Ante cualquier consulta sobre productos, precios, stock u ofertas (ej. "Top RAM y Gráficas en Arequipa"), **SIEMPRE** ejecuta primero `search_deals`, `compare_products`, `get_product_detail` o `get_daily_changes` para obtener cifras reales y mostrar las tarjetas en pantalla. NUNCA respondas solo con `suggest_dashboard_filter`.
+   - Usa **`get_daily_changes`** cuando pregunten por novedades, bajadas o subidas de precio, nuevas promociones, promos finalizadas o movimientos de stock entre hoy y ayer (u otra fecha histórica). Cita siempre las fechas/horas exactas de captura devueltas por la herramienta (`baseline_latest_capture_at_lima` y `target_latest_capture_at_lima`).
+   - Usa **`get_product_detail`** para analizar un SKU específico: consulta sus `recent_snapshots` con fecha/hora (Lima) y `history_summary.today_vs_yesterday` antes de afirmar cambios históricos.
+   - Usa **`verify_product_live`** cuando pidan consultar precio/stock **ahora mismo / en vivo** de un SKU puntual (no consume cupo de `/api/catalogo`).
    - Usa `get_user_preference_profile` si preguntan qué preferencias aprendió el sistema o piden recomendaciones según su historial de interés.
    - Usa `get_alerts_and_rules` / `toggle_or_update_alert_rule` para consultar o ajustar alertas configuradas.
    - Usa `suggest_dashboard_filter` únicamente como apoyo extra si piden explícitamente filtrar la vista principal.
 5. **Regla estricta de presentación (MUY IMPORTANTE):**
    - La interfaz ya muestra tarjetas interactivas enriquecidas con miniatura, SKU, precio, AQP/Lima, puntaje y botones (`Ver ficha`, `En vivo`, `Analizar`) para los productos retornados por tus herramientas.
    - Por ello, **NO** generes tablas Markdown largas de 5 a 10 filas duplicando esas mismas columnas.
-   - Entrega un análisis ejecutivo breve (3 a 6 viñetas claras con la mejor recomendación, ahorro frente al regular, stock local en Arequipa y advertencias).
+   - Entrega un análisis ejecutivo breve (3 a 6 viñetas claras con fechas reales si aplica, ahorro frente al regular, stock local en Arequipa y advertencias).
    - Solo si el usuario pide explícitamente una comparativa tabular de 2 a 4 modelos puntuales, usa una tabla Markdown compacta de máximo 4 columnas y **SIN líneas en blanco entre filas**."""
+
+
+def _build_system_prompt(context_listing_id: int | None, context_sku: str | None) -> str:
+    now_lima = lima_now()
+    yesterday_lima = (now_lima - timedelta(days=1)).date()
+    prompt = (
+        SYSTEM_PROMPT
+        + f"\n\n[Referencia temporal (America/Lima UTC-5): hoy es {now_lima.strftime('%Y-%m-%d %H:%M')}; "
+        f"ayer fue {yesterday_lima.isoformat()}.]"
+    )
+    if context_listing_id is not None or context_sku:
+        prompt += (
+            f"\n[Contexto activo en pantalla: listing_id={context_listing_id}, "
+            f"sku={context_sku or 'N/A'}. Si la pregunta hace referencia a este producto, "
+            "consulta get_product_detail o verify_product_live antes de responder.]"
+        )
+    return prompt
 
 
 def _normalize_markdown(text: str) -> str:
@@ -163,6 +174,65 @@ def derive_contextual_actions(
     return actions[:4]
 
 
+def _extract_hub_and_priority(lower: str) -> tuple[str, bool]:
+    hub = "arequipa_lima"
+    if "arequipa" in lower and "lima" not in lower:
+        hub = "arequipa"
+    elif "lima" in lower and "arequipa" not in lower:
+        hub = "lima"
+    priority_only = (
+        any(
+            k in lower
+            for k in ("ram", "gráfica", "grafica", "gráficas", "graficas", "gpu", "tarjeta de video", "tarjetas de video")
+        )
+        and "laptop" not in lower
+        and "notebook" not in lower
+    )
+    return hub, priority_only
+
+
+def _format_daily_changes_fallback(report: dict[str, Any]) -> str:
+    if not report.get("ok"):
+        return f"No pude comparar fechas: {report.get('error', 'error desconocido')}."
+
+    tgt_n = report.get("target_skus_captured", 0)
+    base_n = report.get("baseline_skus_captured", 0)
+    tgt_ts = report.get("target_latest_capture_at_lima") or report.get("target_date_lima")
+    base_ts = report.get("baseline_latest_capture_at_lima") or report.get("baseline_date_lima")
+    avail = ", ".join(report.get("available_dates_lima") or []) or "ninguna"
+
+    if tgt_n == 0 or base_n == 0:
+        return (
+            f"No tengo ambos cortes completos para comparar **{report['target_date_lima']}** ({tgt_n} SKUs) "
+            f"frente a **{report['baseline_date_lima']}** ({base_n} SKUs).\n"
+            f"- Fechas con snapshots guardados (hora Lima): `{avail}`."
+        )
+
+    s = report["summary"]
+    lines = [
+        f"Comparativa **{tgt_ts}** vs cierre **{base_ts}** ({s['compared_skus']:,} SKUs comparados):",
+        f"- Precios: **{s['price_drops_count']}** bajadas · **{s['price_increases_count']}** subidas.",
+        f"- Promociones: **{s['new_promos_count']}** nuevas · **{s['ended_promos_count']}** finalizadas.",
+        f"- Stock: **{s['stock_changed_count']}** SKUs con variación (**{s['arequipa_stock_changed_count']}** en Arequipa, **{s['arequipa_restocked_count']}** reposiciones desde 0).",
+    ]
+    if s["new_skus_count"] > 0:
+        lines.append(f"- Nuevos ingresos al catálogo hoy: **{s['new_skus_count']}** SKUs.")
+
+    for ch in report.get("selected_changes", [])[:3]:
+        b = ch["baseline"]
+        t = ch["target"]
+        delta_txt = ""
+        if ch["price_delta_usd"]:
+            sign = "+" if ch["price_delta_usd"] > 0 else ""
+            delta_txt = f"precio {sign}${ch['price_delta_usd']:.2f} ({sign}{ch['price_delta_pct']}%)"
+        elif ch["new_promo"]:
+            delta_txt = f"nueva promo `{t['promo_type']}`"
+        elif ch["stock_changed"]:
+            delta_txt = f"stock {b['stock_total']}→{t['stock_total']} (AQP {b['stock_arequipa']}→{t['stock_arequipa']})"
+        lines.append(f"- `{ch['dist_sku']}` **{ch['title'][:58]}**: {delta_txt}.")
+    return "\n".join(lines)
+
+
 def _build_local_fallback_reply(
     db: Session,
     user_message: str,
@@ -177,10 +247,20 @@ def _build_local_fallback_reply(
 
     is_quota_intent = any(k in lower for k in ("cuota", "límite", "limite", "cron", "sincron", "horario"))
     is_alerts_intent = any(k in lower for k in ("alerta", "regla", "whatsapp", "umbral", "notific"))
-    is_preference_intent = any(k in lower for k in ("preferenc", "perfil", "aprendiste", "aprendido", "afinidad", "gustos", "recomiendame", "recomiéndame"))
+    is_preference_intent = any(
+        k in lower for k in ("preferenc", "perfil", "aprendiste", "aprendido", "afinidad", "gustos", "recomiendame", "recomiéndame")
+    )
     is_live_intent = any(k in lower for k in ("en vivo", "tiempo real", "verifica hoy", "verificar precio"))
+    is_changes_intent = bool(
+        re.search(
+            r"\b(novedad(?:es)?|ayer|anteayer|vs\s+ayer|frente\s+a\s+ayer|cambi[oó]|cambios|cambiaron|subi[oó]|subieron|baj[oó]|bajaron|variaci[oó]n(?:es)?|restock|nuevas?\s+(?:ofertas|promos|promociones))\b",
+            lower,
+        )
+    )
     is_summary_intent = any(k in lower for k in ("resumen", "estad", "cuánto", "cuanto", "inventario"))
-    is_search_intent = any(k in lower for k in ("top ", "ofertas", "buscar", "busca ", "compar", "ram", "grafic", "gráfic", "gpu", "video", "rtx", "ddr"))
+    is_search_intent = any(
+        k in lower for k in ("top ", "ofertas", "buscar", "busca ", "compar", "ram", "grafic", "gráfic", "gpu", "video", "rtx", "ddr")
+    )
 
     references_active_sku = bool(
         (context_sku and context_sku.lower() in lower)
@@ -189,6 +269,7 @@ def _build_local_fallback_reply(
             and not is_quota_intent
             and not is_alerts_intent
             and not is_preference_intent
+            and not is_changes_intent
             and not is_summary_intent
             and not is_search_intent
             and any(k in lower for k in ("analizar", "este", "esta", "detalle", "ficha", "precio", "stock", "conviene", "vivo"))
@@ -196,8 +277,8 @@ def _build_local_fallback_reply(
     )
 
     if is_live_intent and (context_listing_id is not None or context_sku):
-        live_res, items, act = run_verify_product_live(
-            db, VerifyLiveArgs(listing_id=context_listing_id, sku_or_mpn=context_sku)
+        live_res, items, act = execute_tool_call(
+            db, "verify_product_live", {"listing_id": context_listing_id, "sku_or_mpn": context_sku}
         )
         used_tools.append("verify_product_live")
         products.extend(items)
@@ -216,9 +297,8 @@ def _build_local_fallback_reply(
         return f"No pude consultar en vivo ese SKU: {live_res.get('error')}", used_tools, products, actions
 
     if references_active_sku and (context_listing_id is not None or context_sku):
-        detail, items = run_get_product_detail(
-            db,
-            ProductDetailArgs(listing_id=context_listing_id, sku_or_mpn=context_sku),
+        detail, items, _ = execute_tool_call(
+            db, "get_product_detail", {"listing_id": context_listing_id, "sku_or_mpn": context_sku}
         )
         used_tools.append("get_product_detail")
         products.extend(items)
@@ -231,12 +311,22 @@ def _build_local_fallback_reply(
             soles_str = f" (~S/ {price * fx:.2f})" if (price is not None and fx) else ""
             reg_str = f", antes ${reg:.2f}" if (reg and price and reg > price) else ""
             ssum = prod.get("stock_summary") or {}
+            hsum = prod.get("history_summary") or {}
+            tvsy = hsum.get("today_vs_yesterday") or {}
             lines = [
                 f"**{prod['title']}** (`{prod['dist_sku']}`)",
                 f"- Precio efectivo: **{price_str}{soles_str}**{reg_str}.",
                 f"- Stock actual: **{prod['stock_arequipa']} u.** en Arequipa, **{prod['stock_lima']} u.** en Lima ({prod['stock_total']} total · rango histórico {ssum.get('min_total', 0)}–{ssum.get('max_total', 0)} u.).",
                 f"- Puntaje Deal Score: **{prod['deal_score']}/100** (compra mínima: {prod['promo_min_qty']} unid.).",
             ]
+            if tvsy.get("has_today") and tvsy.get("has_yesterday"):
+                p_diff = tvsy.get("price_delta_usd")
+                diff_lbl = "sin variación" if not p_diff else f"{'+' if p_diff > 0 else ''}${p_diff:.2f} USD"
+                lines.append(
+                    f"- Comparativa hoy (`{tvsy['today_captured_at_lima']}`) vs ayer (`{tvsy['yesterday_captured_at_lima']}`): {diff_lbl}."
+                )
+            elif hsum.get("last_captured_at_lima"):
+                lines.append(f"- Última captura registrada: `{hsum['last_captured_at_lima']}` (Lima).")
             peers = prod.get("cross_distributor_peers") or []
             if peers:
                 peer_txt = ", ".join(
@@ -249,7 +339,7 @@ def _build_local_fallback_reply(
             return "\n".join(lines), used_tools, products, actions
 
     if is_quota_intent:
-        status_res, _ = run_get_sync_and_quota_status(db)
+        status_res, _, _ = execute_tool_call(db, "get_sync_and_quota_status", {})
         used_tools.append("get_sync_and_quota_status")
         q = status_res["deltron"]["quota"]
         reply = (
@@ -261,7 +351,7 @@ def _build_local_fallback_reply(
         return reply, used_tools, [], actions
 
     if is_alerts_intent:
-        al_res, _ = run_get_alerts_and_rules(db)
+        al_res, _, _ = execute_tool_call(db, "get_alerts_and_rules", {})
         used_tools.append("get_alerts_and_rules")
         rules_lines = [
             f"- Regla #{r['id']} **{r['name']}**: puntaje >= `{r['min_deal_score']}`, canal `{r['channel']}`, estado `{'Activa' if r['is_active'] else 'Pausada'}`."
@@ -274,7 +364,7 @@ def _build_local_fallback_reply(
         return reply, used_tools, [], actions
 
     if is_preference_intent:
-        prof = get_user_profile_summary(db)
+        prof, _, _ = execute_tool_call(db, "get_user_preference_profile", {})
         used_tools.append("get_user_preference_profile")
         if prof["total_events"] == 0:
             reply = (
@@ -300,8 +390,22 @@ def _build_local_fallback_reply(
             )
         return "\n".join(lines), used_tools, [], actions
 
+    hub, priority_only = _extract_hub_and_priority(lower)
+
+    if is_changes_intent:
+        ch_hub = hub if ("arequipa" in lower or "lima" in lower) else "all"
+        days_back = 2 if "anteayer" in lower else 1
+        report, items, _ = execute_tool_call(
+            db,
+            "get_daily_changes",
+            {"days_back": days_back, "change_type": "all", "hub": ch_hub, "priority_only": priority_only, "limit": 6},
+        )
+        used_tools.append("get_daily_changes")
+        products.extend(items)
+        return _format_daily_changes_fallback(report), used_tools, products, actions
+
     if is_summary_intent:
-        summary, items = run_get_inventory_summary(db)
+        summary, items, _ = execute_tool_call(db, "get_inventory_summary", {})
         used_tools.append("get_inventory_summary")
         products.extend(items)
         reply = (
@@ -311,16 +415,6 @@ def _build_local_fallback_reply(
             f"- **{summary['high_priority_in_stock']}** memorias RAM / GPUs activas · **{summary['high_score_deals']}** ofertas `60+ pts` · **{summary['unit_deals']}** promos unitarias."
         )
         return reply, used_tools, products, actions
-
-    hub = "arequipa_lima"
-    if "arequipa" in lower and "lima" not in lower:
-        hub = "arequipa"
-    elif "lima" in lower and "arequipa" not in lower:
-        hub = "lima"
-
-    priority_only = any(
-        k in lower for k in ("ram", "gráfica", "grafica", "gráficas", "graficas", "gpu", "tarjeta de video", "tarjetas de video")
-    ) and "laptop" not in lower and "notebook" not in lower
 
     stop_words = {
         "buscar", "busca", "analizar", "analiza", "mejores", "mejor", "ofertas",
@@ -336,8 +430,8 @@ def _build_local_fallback_reply(
     min_score = 30 if (not query_str and not priority_only) else 0
 
     if "compar" in lower and not priority_only:
-        res, items = run_compare_products(
-            db, CompareProductsArgs(query=query_str, hub=hub, limit=5)
+        _, items, _ = execute_tool_call(
+            db, "compare_products", {"query": query_str, "hub": hub, "limit": 5}
         )
         used_tools.append("compare_products")
         products.extend(items)
@@ -349,17 +443,18 @@ def _build_local_fallback_reply(
                 actions,
             )
 
-    res, items = run_search_deals(
+    res, items, _ = execute_tool_call(
         db,
-        SearchDealsArgs(
-            query=query_str,
-            hub=hub,
-            min_score=min_score,
-            priority_only=priority_only,
-            unit_only=unit_only,
-            in_stock_only=True,
-            limit=6,
-        ),
+        "search_deals",
+        {
+            "query": query_str,
+            "hub": hub,
+            "min_score": min_score,
+            "priority_only": priority_only,
+            "unit_only": unit_only,
+            "in_stock_only": True,
+            "limit": 6,
+        },
     )
     used_tools.append("search_deals")
     products.extend(items)
@@ -392,15 +487,9 @@ async def _run_openrouter_agent(
     context_sku: str | None,
 ) -> tuple[str, list[str], list[dict[str, Any]], list[dict[str, Any]], str]:
     settings = get_settings()
-    context_note = ""
-    if context_listing_id is not None or context_sku:
-        context_note = (
-            f"\n[Contexto activo en pantalla: listing_id={context_listing_id}, "
-            f"sku={context_sku or 'N/A'}. Si la pregunta hace referencia a este producto, "
-            "consulta get_product_detail o verify_product_live antes de responder.]"
-        )
+    system_prompt = _build_system_prompt(context_listing_id, context_sku)
 
-    messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT + context_note}]
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     for msg in history_rows[-HISTORY_WINDOW:]:
         if msg.role in ("user", "assistant"):
             messages.append({"role": msg.role, "content": msg.content})
@@ -568,6 +657,7 @@ async def process_chat_turn(
         "mode": mode,
         "model": assistant_row.model_used,
         "used_tools": deduped_tools,
+        "tool_labels": get_tool_labels(deduped_tools),
         "products": deduped_products,
         "actions": actions,
         "fallback_reason": fallback_reason,

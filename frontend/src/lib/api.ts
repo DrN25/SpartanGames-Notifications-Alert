@@ -267,6 +267,7 @@ export interface ChatTurnResponse {
   mode: "openrouter" | "local_fallback";
   model: string;
   used_tools: string[];
+  tool_labels?: Record<string, string>;
   products: ChatProductItem[];
   actions?: ChatActionItem[];
   fallback_reason: string | null;
@@ -370,6 +371,7 @@ export const api = {
         mode: string | null;
         model: string | null;
         used_tools: string[];
+        tool_labels?: Record<string, string>;
         products: ChatProductItem[];
         actions?: ChatActionItem[];
         created_at: string;

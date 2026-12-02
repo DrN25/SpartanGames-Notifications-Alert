@@ -88,12 +88,13 @@ def get_listing_detail(listing_id: int, db: Session = Depends(get_db)) -> dict:
         raise HTTPException(status_code=404, detail="Producto no encontrado")
 
     listing, dcode = row
-    snapshots = db.scalars(
+    desc_snapshots = db.scalars(
         select(PriceSnapshot)
         .where(PriceSnapshot.listing_id == listing.id)
-        .order_by(asc(PriceSnapshot.captured_at))
+        .order_by(desc(PriceSnapshot.captured_at), desc(PriceSnapshot.id))
         .limit(180)
     ).all()
+    snapshots = list(reversed(desc_snapshots))
 
     peers = []
     if listing.master_product_id:

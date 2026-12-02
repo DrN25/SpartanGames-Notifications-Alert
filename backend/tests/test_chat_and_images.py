@@ -404,3 +404,166 @@ def test_chat_tool_actions_markdown_normalization_and_live_verification(monkeypa
         assert flt_res["ok"] is True
         assert flt_actions[0]["type"] == "apply_filter"
         assert flt_actions[0]["payload"]["priority_only"] is True
+
+
+def test_tool_registry_dated_history_and_daily_changes(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.config import get_settings
+    from app.connectors.deltron import PERU_TZ
+    from app.db.models import Distributor, DistributorListing, PriceSnapshot
+    from app.services.chat_service import _build_system_prompt
+    from app.services.chat_tools import TOOL_REGISTRY, TOOLS_SPEC, execute_tool_call, get_tool_labels
+    from app.services.market_history import compare_catalog_snapshots
+
+    # 1. Declarative registry produces clean OpenAI schemas without title noise
+    assert len(TOOLS_SPEC) == len(TOOL_REGISTRY)
+    assert "get_daily_changes" in TOOL_REGISTRY
+    for spec in TOOLS_SPEC:
+        params = spec["function"]["parameters"]
+        assert params["type"] == "object"
+        assert "title" not in params
+    assert get_tool_labels(["get_daily_changes"]) == {"get_daily_changes": "Novedades vs ayer"}
+    assert "America/Lima" in _build_system_prompt(None, None)
+
+    client, TestingSession = _make_test_client()
+    now_utc = datetime.now(timezone.utc)
+    today_lima = now_utc.astimezone(PERU_TZ).date()
+    yday_lima = today_lima - timedelta(days=1)
+    ts_yday = datetime(yday_lima.year, yday_lima.month, yday_lima.day, 20, 0, tzinfo=PERU_TZ).astimezone(timezone.utc)
+    ts_today = datetime(today_lima.year, today_lima.month, today_lima.day, 8, 0, tzinfo=PERU_TZ).astimezone(timezone.utc)
+
+    with TestingSession() as db:
+        dist = Distributor(code="deltron", name="Deltron")
+        db.add(dist)
+        db.commit()
+        db.refresh(dist)
+
+        l_drop = DistributorListing(
+            distributor_id=dist.id,
+            dist_sku="SKU_DROP",
+            title="ASUS Vivobook 15 Core 5",
+            category_name="NOTEBOOKS",
+            latest_effective_price=480.0,
+            latest_price_regular=560.0,
+            latest_promo_type="UNIT_DISCOUNT",
+            latest_stock_total=12,
+            latest_stock_arequipa=4,
+            latest_stock_lima=8,
+            latest_deal_score=74,
+            latest_synced_at=ts_today,
+        )
+        l_restock = DistributorListing(
+            distributor_id=dist.id,
+            dist_sku="SKU_RESTOCK",
+            title="RAM DDR5 16GB Kingston",
+            category_name="MEMORIAS RAM",
+            latest_effective_price=65.0,
+            latest_price_regular=65.0,
+            latest_promo_type="NO_PROMO",
+            latest_stock_total=10,
+            latest_stock_arequipa=5,
+            latest_stock_lima=5,
+            latest_deal_score=40,
+            latest_synced_at=ts_today,
+        )
+        l_same = DistributorListing(
+            distributor_id=dist.id,
+            dist_sku="SKU_SAME",
+            title="Mouse USB Standard",
+            category_name="PERIFERICOS",
+            latest_effective_price=10.0,
+            latest_price_regular=10.0,
+            latest_promo_type="NO_PROMO",
+            latest_stock_total=20,
+            latest_stock_arequipa=2,
+            latest_stock_lima=18,
+            latest_deal_score=15,
+            latest_synced_at=ts_today,
+        )
+        db.add_all([l_drop, l_restock, l_same])
+        db.commit()
+        for obj in (l_drop, l_restock, l_same):
+            db.refresh(obj)
+
+        db.add_all(
+            [
+                # Yesterday snapshots
+                PriceSnapshot(
+                    listing_id=l_drop.id, captured_at=ts_yday,
+                    price_regular=560.0, price_promo=None, effective_price=560.0,
+                    promo_type="NO_PROMO", stock_total=12, stock_arequipa=4, stock_lima=8, deal_score=20,
+                ),
+                PriceSnapshot(
+                    listing_id=l_restock.id, captured_at=ts_yday,
+                    price_regular=65.0, price_promo=None, effective_price=65.0,
+                    promo_type="NO_PROMO", stock_total=5, stock_arequipa=0, stock_lima=5, deal_score=18,
+                ),
+                PriceSnapshot(
+                    listing_id=l_same.id, captured_at=ts_yday,
+                    price_regular=10.0, price_promo=None, effective_price=10.0,
+                    promo_type="NO_PROMO", stock_total=20, stock_arequipa=2, stock_lima=18, deal_score=15,
+                ),
+                # Today snapshots
+                PriceSnapshot(
+                    listing_id=l_drop.id, captured_at=ts_today,
+                    price_regular=560.0, price_promo=480.0, effective_price=480.0,
+                    promo_type="UNIT_DISCOUNT", stock_total=12, stock_arequipa=4, stock_lima=8, deal_score=74,
+                ),
+                PriceSnapshot(
+                    listing_id=l_restock.id, captured_at=ts_today,
+                    price_regular=65.0, price_promo=None, effective_price=65.0,
+                    promo_type="NO_PROMO", stock_total=10, stock_arequipa=5, stock_lima=5, deal_score=40,
+                ),
+                PriceSnapshot(
+                    listing_id=l_same.id, captured_at=ts_today,
+                    price_regular=10.0, price_promo=None, effective_price=10.0,
+                    promo_type="NO_PROMO", stock_total=20, stock_arequipa=2, stock_lima=18, deal_score=15,
+                ),
+            ]
+        )
+        db.commit()
+
+        # 2. get_product_detail exposes dated recent_snapshots and today_vs_yesterday
+        det_res, _, _ = execute_tool_call(db, "get_product_detail", {"listing_id": l_drop.id})
+        prod = det_res["product"]
+        assert len(prod["recent_snapshots"]) == 2
+        assert prod["recent_snapshots"][0]["captured_at_lima"].startswith(today_lima.isoformat())
+        assert prod["recent_snapshots"][1]["captured_at_lima"].startswith(yday_lima.isoformat())
+        tvsy = prod["history_summary"]["today_vs_yesterday"]
+        assert tvsy["has_today"] is True and tvsy["has_yesterday"] is True
+        assert tvsy["yesterday_price"] == 560.0
+        assert tvsy["today_price"] == 480.0
+        assert tvsy["price_delta_usd"] == -80.0
+
+        # 3. get_daily_changes compares today vs yesterday accurately
+        chg_res, chg_cards, _ = execute_tool_call(db, "get_daily_changes", {"days_back": 1})
+        assert chg_res["ok"] is True
+        assert chg_res["summary"]["compared_skus"] == 3
+        assert chg_res["summary"]["changed_skus"] == 2
+        assert chg_res["summary"]["price_drops_count"] == 1
+        assert chg_res["summary"]["new_promos_count"] == 1
+        assert chg_res["summary"]["arequipa_restocked_count"] == 1
+        assert len(chg_cards) == 2
+
+        # Missing baseline date lists available Lima dates cleanly instead of failing silently
+        missing = compare_catalog_snapshots(
+            db, target_date=today_lima.isoformat(), baseline_date="2020-01-01"
+        )
+        assert missing["ok"] is True
+        assert missing["baseline_skus_captured"] == 0
+        assert today_lima.isoformat() in missing["available_dates_lima"]
+
+    # 4. End-to-end /api/chat fallback detects "novedades ... ayer" and emits tool_labels
+    settings = get_settings()
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
+    chat_resp = client.post(
+        "/api/chat",
+        json={"message": "En el día de hoy, ¿hay novedades respecto a ofertas o cambios de precios a comparación de ayer?"},
+    )
+    assert chat_resp.status_code == 200
+    body = chat_resp.json()
+    assert "get_daily_changes" in body["used_tools"]
+    assert body["tool_labels"]["get_daily_changes"] == "Novedades vs ayer"
+    assert "SKU_DROP" in body["reply"]
+    assert "1** bajadas" in body["reply"]
+
