@@ -25,6 +25,7 @@ from app.services.sync_service import (
 )
 
 scheduler = BackgroundScheduler(timezone="America/Lima")
+DAILY_SYNC_CRON = CronTrigger(hour="8,20", minute=0, timezone="America/Lima")
 
 
 def _scheduled_daily_sync() -> None:
@@ -60,7 +61,12 @@ async def lifespan(_app: FastAPI):
     settings = get_settings()
     if settings.enable_scheduler:
         # 08:00 AM and 08:00 PM Lima/Arequipa time (uses 2 of 8 daily Deltron catalog calls)
-        scheduler.add_job(_scheduled_daily_sync, CronTrigger(hour="8,20", minute=0), id="daily_catalog_sync", replace_existing=True)
+        scheduler.add_job(
+            _scheduled_daily_sync,
+            DAILY_SYNC_CRON,
+            id="daily_catalog_sync",
+            replace_existing=True,
+        )
         scheduler.start()
         threading.Thread(target=_startup_catchup_worker, daemon=True, name="argos-catchup-sync").start()
     try:

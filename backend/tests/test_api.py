@@ -256,3 +256,11 @@ def test_priority_only_filter_stock_traceability_and_catchup_schedule():
         )
         db2.commit()
         assert should_run_catchup_sync(db2, distributor_code="deltron", now_utc=now_1030_lima) is False
+
+    # Verify CronTrigger explicitly locks to America/Lima even inside UTC containers
+    from app.main import DAILY_SYNC_CRON
+
+    assert str(DAILY_SYNC_CRON.timezone) == "America/Lima"
+    ref_utc = datetime(2026, 12, 1, 20, 0, tzinfo=timezone.utc)  # 15:00 Lima -> next is 20:00 Lima = 01:00Z Dec 2
+    next_fire = DAILY_SYNC_CRON.get_next_fire_time(None, ref_utc)
+    assert next_fire == datetime(2026, 12, 2, 1, 0, tzinfo=timezone.utc)
