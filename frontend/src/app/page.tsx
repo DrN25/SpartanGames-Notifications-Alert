@@ -350,7 +350,7 @@ export default function OpportunitiesPage() {
     setEnrichingImages(true);
     setNotice(null);
     try {
-      const res = await api.enrichOfferImages(40, 20);
+      const res = await api.enrichOfferImages(40, 10);
       setNotice({
         kind: "ok",
         text: `Fotos procesadas: ${res.cached} nuevas en caché local (${res.from_distributor} de mayorista, ${res.from_web} encontradas en web). Total en caché: ${res.total_cached_now}.`,

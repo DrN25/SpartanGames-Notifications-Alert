@@ -40,7 +40,7 @@ services:
       MALLOC_ARENA_MAX: "2"
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-alerts}:${POSTGRES_PASSWORD:-alerts_pass}@argos-postgres:5432/${POSTGRES_DB:-notifications_alert}
       ENABLE_SCHEDULER: ${ENABLE_SCHEDULER:-true}
-      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-https://argos.165-140-241-21.sslip.io,https://spartangames.mapeogema.dpdns.org}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-https://api-argos.165-140-241-21.sslip.io}
     volumes:
       - ./data:/app/data
     ports:
@@ -60,6 +60,8 @@ services:
       retries: 5
 
   argos-frontend:
+    profiles:
+      - with-frontend
     build:
       context: ./frontend
       dockerfile: Dockerfile

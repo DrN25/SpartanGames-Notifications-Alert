@@ -1,11 +1,13 @@
-name: Deploy SpartanGames Argos Desk to AlphaVPS
+name: Deploy SpartanGames Argos Backend to AlphaVPS
 
 on:
   push:
     branches:
       - main
-    paths-ignore:
-      - "*.md"
+    paths:
+      - 'backend/**'
+      - 'docker-compose.prod.yml'
+      - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
 permissions:
@@ -19,7 +21,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Conectar a AlphaVPS y actualizar Argos Desk
+      - name: Conectar a AlphaVPS y actualizar Backend
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.VPS_HOST || '165.140.241.21' }}
@@ -31,25 +33,25 @@ jobs:
             exec 9>/tmp/gema-deploy.lock
             flock -w 300 9
 
-            echo "--> Desplegando SpartanGames-Notifications-Alert en AlphaVPS..."
+            echo "--> Desplegando SpartanGames-Notifications-Alert Backend en AlphaVPS..."
             cd /var/www/SpartanGames-Notifications-Alert
             df -h /
             git fetch --depth 1 origin main
             git reset --hard origin/main
 
-            docker compose -f docker-compose.prod.yml build
-            if ! docker compose -f docker-compose.prod.yml up -d; then
-              echo "ERROR al levantar contenedores:"
+            docker compose -f docker-compose.prod.yml build argos-backend
+            if ! docker compose -f docker-compose.prod.yml up -d argos-postgres argos-backend; then
+              echo "ERROR al levantar argos-backend:"
               docker compose -f docker-compose.prod.yml ps -a
-              docker compose -f docker-compose.prod.yml logs --tail=60 argos-backend argos-frontend || true
+              docker compose -f docker-compose.prod.yml logs --tail=60 argos-backend || true
               exit 1
             fi
 
             docker image prune -f >/dev/null 2>&1 || true
             docker builder prune -f --keep-storage=4GB >/dev/null 2>&1 || true
 
-            for i in $(seq 1 20); do
-              if curl -sf http://127.0.0.1:8005/health && curl -sf -o /dev/null http://127.0.0.1:3005/; then
+            for i in $(seq 1 15); do
+              if curl -sf http://127.0.0.1:8005/health; then
                 echo ""
                 docker compose -f docker-compose.prod.yml ps
                 exit 0
@@ -57,7 +59,7 @@ jobs:
               sleep 2
             done
 
-            echo "ERROR: Argos Desk no respondio en 8005/3005"
+            echo "ERROR: argos-backend no respondio en http://127.0.0.1:8005/health"
             docker compose -f docker-compose.prod.yml ps -a
-            docker compose -f docker-compose.prod.yml logs --tail=60 argos-backend argos-frontend || true
+            docker compose -f docker-compose.prod.yml logs --tail=60 argos-backend || true
             exit 1
