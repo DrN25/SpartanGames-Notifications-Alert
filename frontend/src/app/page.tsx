@@ -84,39 +84,51 @@ function getPromoMeta(promoType: string | null | undefined, minQty: number) {
   switch (promoType) {
     case "UNIT_DISCOUNT":
       return {
+        isActive: true,
         label: "Oferta unitaria (1+ u.)",
-        tone: "border-emerald-500/40 bg-emerald-50 text-emerald-800",
-        dot: "bg-emerald-600",
+        badge: "bg-emerald-600 text-white",
+        panel: "bg-gradient-to-b from-amber-50/90 via-yellow-50/60 to-orange-50/45 border-l-4 border-l-amber-400",
+        cardBorder: "border-amber-200/90",
       };
     case "GIFT_INCLUDED":
       return {
+        isActive: true,
         label: "Incluye regalo (1+ u.)",
-        tone: "border-teal-500/40 bg-teal-50 text-teal-800",
-        dot: "bg-teal-600",
+        badge: "bg-amber-600 text-white",
+        panel: "bg-gradient-to-b from-amber-50/95 via-yellow-50/70 to-orange-50/50 border-l-4 border-l-amber-500",
+        cardBorder: "border-amber-300/80",
       };
     case "VOLUME_TIER":
       return {
-        label: `Escala volumen (mín. ${minQty} u.)`,
-        tone: "border-amber-500/45 bg-amber-50 text-amber-900",
-        dot: "bg-amber-600",
+        isActive: true,
+        label: `Volumen (mín. ${minQty} u.)`,
+        badge: "bg-orange-600 text-white",
+        panel: "bg-gradient-to-b from-orange-50/85 to-amber-50/45 border-l-4 border-l-orange-500",
+        cardBorder: "border-orange-200/90",
       };
     case "BUNDLE_COMBO":
       return {
-        label: `Combo requerido (${minQty}+ u.)`,
-        tone: "border-orange-500/45 bg-orange-50 text-orange-900",
-        dot: "bg-orange-600",
+        isActive: true,
+        label: `Combo (${minQty}+ u.)`,
+        badge: "bg-orange-700 text-white",
+        panel: "bg-gradient-to-b from-orange-50/85 to-amber-50/45 border-l-4 border-l-orange-600",
+        cardBorder: "border-orange-200/90",
       };
     case "PRICE_HIGHER_GIFT":
       return {
-        label: "Promo con obsequio",
-        tone: "border-amber-500/40 bg-amber-50 text-amber-900",
-        dot: "bg-amber-600",
+        isActive: true,
+        label: "Regalo c/ sobrecosto",
+        badge: "bg-amber-700 text-white",
+        panel: "bg-gradient-to-b from-amber-50/95 to-yellow-50/60 border-l-4 border-l-amber-500",
+        cardBorder: "border-amber-300/80",
       };
     default:
       return {
-        label: "Sin promoción activa",
-        tone: "border-[var(--border-subtle)] bg-[var(--bg-well)] text-[var(--ink-secondary)]",
-        dot: "bg-[var(--ink-muted)]",
+        isActive: false,
+        label: "Sin promo activa",
+        badge: "bg-[var(--bg-well)] text-[var(--ink-secondary)] border border-[var(--border-subtle)]",
+        panel: "bg-[var(--bg-well)]/35",
+        cardBorder: "border-[var(--border-subtle)]",
       };
   }
 }
@@ -133,46 +145,61 @@ function OfferOriginBox({ item }: { item: DealItem }) {
     item.price_promo < item.price_regular;
   const isVolumeOrCombo =
     item.promo_type === "VOLUME_TIER" || item.promo_type === "BUNDLE_COMBO";
+  const isHigherGift =
+    item.promo_type === "PRICE_HIGHER_GIFT" &&
+    item.price_promo !== null &&
+    item.price_regular !== null &&
+    item.price_promo >= item.price_regular;
 
   let priceOrigin = `Tarifa regular de catálogo (${distName})`;
   if (isUnitPromoApplied) {
     priceOrigin = `Precio promo unitario (${distName} · /api/catalogo)`;
+  } else if (isHigherGift) {
+    priceOrigin = `Mostrando tarifa regular 1 u. (${distName}); campaña suma obsequio por +$${(
+      (item.price_promo as number) - (item.price_regular as number)
+    ).toFixed(2)} USD`;
   } else if (isVolumeOrCombo) {
-    priceOrigin = `Tarifa regular 1 u. (${distName}); promo aplica con ${item.promo_min_qty}+ u./combo`;
+    priceOrigin = `Tarifa regular 1 u. (${distName}); promo exige ${item.promo_min_qty}+ u./combo`;
   } else if (item.promo_type === "GIFT_INCLUDED" && item.effective_price !== null) {
-    priceOrigin = `Precio catálogo + obsequio (${distName})`;
+    priceOrigin = `Precio catálogo + obsequio incluido (${distName})`;
   }
 
   const syncedLabel = formatLimaTimestamp(item.synced_at);
   const histDropPct = Number(item.score_breakdown?.hist_drop_pct ?? 0);
 
   return (
-    <div className="flex h-full flex-col justify-between gap-2.5 p-3.5 bg-[var(--bg-surface)]">
+    <div className={`flex h-full flex-col justify-between gap-2.5 p-3.5 ${promoMeta.panel}`}>
       <div className="space-y-2">
-        <div className="flex items-center justify-between gap-1.5">
-          <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
-            <Tag className="h-3 w-3" aria-hidden="true" />
-            <span>Oferta y campaña</span>
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-[var(--ink-secondary)]">
+            <Tag className="h-3 w-3 text-amber-700" aria-hidden="true" />
+            <span>Oferta / Promo</span>
           </span>
           <span
-            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${promoMeta.tone}`}
+            className={`inline-flex items-center rounded px-2 py-0.5 text-[10px] font-bold tracking-tight ${promoMeta.badge}`}
           >
-            <span className={`h-1.5 w-1.5 rounded-full ${promoMeta.dot}`} />
-            <span>{promoMeta.label}</span>
+            {promoMeta.label}
           </span>
         </div>
 
         {promoCopy ? (
           <p
             title={promoCopy}
-            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-well)]/60 px-2.5 py-1.5 text-[11px] leading-snug text-[var(--ink-primary)] line-clamp-3"
+            className={`rounded-md border ${promoMeta.cardBorder} bg-white/95 px-2.5 py-2 text-[11px] font-medium leading-snug text-[var(--ink-primary)] line-clamp-3 shadow-xs`}
           >
             {promoCopy}
           </p>
         ) : (
-          <p className="rounded-md border border-dashed border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] leading-snug text-[var(--ink-muted)]">
+          <p className="rounded-md border border-dashed border-[var(--border-strong)]/60 bg-white/60 px-2.5 py-2 text-[11px] leading-snug text-[var(--ink-muted)]">
             Producto sin campaña promocional vigente en este corte.
           </p>
+        )}
+
+        {isHigherGift && (
+          <div className="rounded border border-amber-400/70 bg-white/90 px-2.5 py-1 font-mono text-[10px] font-semibold text-amber-900 tabular-nums">
+            Precio c/ regalo: ${(item.price_promo as number).toFixed(2)} (+$
+            {((item.price_promo as number) - (item.price_regular as number)).toFixed(2)} USD)
+          </div>
         )}
 
         {isVolumeOrCombo &&
@@ -180,26 +207,26 @@ function OfferOriginBox({ item }: { item: DealItem }) {
           item.price_promo > 0 &&
           item.price_regular !== null &&
           item.price_promo < item.price_regular && (
-            <div className="rounded border border-amber-500/35 bg-amber-50/70 px-2 py-1 font-mono text-[10px] text-amber-900 tabular-nums">
+            <div className="rounded border border-orange-400/60 bg-white/90 px-2.5 py-1 font-mono text-[10px] font-semibold text-orange-900 tabular-nums">
               Tarifa lote promo: ${item.price_promo.toFixed(2)} USD (desde {item.promo_min_qty} u.)
             </div>
           )}
       </div>
 
-      <div className="space-y-1 border-t border-[var(--border-subtle)] pt-2 text-[10px]">
-        <div className="font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+      <div className="space-y-1 border-t border-black/10 pt-2 text-[10px]">
+        <div className="font-bold uppercase tracking-wide text-[var(--ink-muted)]">
           Origen del precio
         </div>
         <div className="leading-snug text-[var(--ink-secondary)]">
           {priceOrigin}
         </div>
         {histDropPct >= 1 && (
-          <div className="font-mono font-medium text-emerald-700 tabular-nums">
+          <div className="font-mono font-semibold text-emerald-700 tabular-nums">
             -{histDropPct.toFixed(1)}% frente a mediana 30d
           </div>
         )}
         {item.competitor && item.competitor.effective_price !== null && (
-          <div className="font-mono text-[var(--ink-secondary)] tabular-nums">
+          <div className="font-mono font-medium text-[var(--ink-secondary)] tabular-nums">
             Comp. {item.competitor.distributor.toUpperCase()}: $
             {item.competitor.effective_price.toFixed(2)} USD
           </div>
@@ -236,26 +263,26 @@ function MiniTrendSparkline({
   const palette =
     status === "dropped"
       ? {
-          box: "border-emerald-500/60 bg-emerald-50/90",
-          title: "text-emerald-800",
+          box: "border-emerald-500 bg-emerald-50",
+          title: "text-emerald-900",
           sub: "text-emerald-700",
-          stroke: "#059669",
+          stroke: "#10b981",
           dot: "#047857",
         }
       : status === "increased"
         ? {
-            box: "border-red-500/60 bg-red-50/90",
-            title: "text-red-800",
+            box: "border-red-500 bg-red-50",
+            title: "text-red-900",
             sub: "text-red-700",
-            stroke: "#dc2626",
+            stroke: "#ef4444",
             dot: "#b91c1c",
           }
         : {
-            box: "border-orange-400/70 bg-orange-50/85",
-            title: "text-orange-800",
-            sub: "text-orange-700",
-            stroke: "#ea580c",
-            dot: "#c2410c",
+            box: "border-yellow-400 bg-yellow-50/95",
+            title: "text-yellow-900",
+            sub: "text-yellow-800",
+            stroke: "#eab308",
+            dot: "#ca8a04",
           };
 
   const w = 104;
