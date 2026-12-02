@@ -264,3 +264,45 @@ def test_priority_only_filter_stock_traceability_and_catchup_schedule():
     ref_utc = datetime(2026, 12, 1, 20, 0, tzinfo=timezone.utc)  # 15:00 Lima -> next is 20:00 Lima = 01:00Z Dec 2
     next_fire = DAILY_SYNC_CRON.get_next_fire_time(None, ref_utc)
     assert next_fire == datetime(2026, 12, 2, 1, 0, tzinfo=timezone.utc)
+
+
+def test_multitoken_and_minicode_search_across_deals_and_catalog():
+    client, TestingSession = _make_test_client()
+    with TestingSession() as db:
+        ingest_items(
+            db,
+            distributor_code="deltron",
+            trigger_type="manual",
+            endpoint="/api/catalogo",
+            items=[
+                NormalizedItem(
+                    distributor_code="deltron",
+                    dist_sku="NBASX1504VBQ569",
+                    mini_code="515967",
+                    part_number="90NB13Y1-M03FZ0",
+                    brand_raw="ASUS - CONSUMO",
+                    title="NB AS 15.6 C5-120U 16GB 512GB",
+                    category_name="NOTEBOOKS LAPTOPS PORTATILES",
+                    price_regular=590.0,
+                    price_promo=None,
+                    stock_arequipa=0,
+                    stock_lima=10,
+                ),
+            ],
+            allow_llm_classification=False,
+        )
+
+    # Default /api/deals (min_score=0, hub=all) returns regular in-stock products too
+    all_deals = client.get("/api/deals").json()
+    assert all_deals["total"] == 1
+
+    # Multi-word non-contiguous query ("asus 16gb") must match brand + title across tokens
+    r_deals = client.get("/api/deals", params={"q": "asus 16gb"}).json()
+    assert r_deals["total"] == 1
+    assert r_deals["items"][0]["dist_sku"] == "NBASX1504VBQ569"
+
+    # mini_code search works in both /api/deals and /api/catalog
+    r_mini = client.get("/api/catalog", params={"q": "515967"}).json()
+    assert r_mini["total"] == 1
+    assert r_mini["items"][0]["dist_sku"] == "NBASX1504VBQ569"
+

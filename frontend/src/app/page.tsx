@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -31,20 +32,21 @@ import { ScoreBadge } from "@/components/ScoreBadge";
 import { ProductDetailModal } from "@/components/ProductDetailModal";
 import { SyncConfirmModal } from "@/components/SyncConfirmModal";
 import { PENDING_UI_ACTION_KEY, useWorkspace } from "@/components/AssistantDrawer";
+import { useDebouncedSearch } from "@/lib/useDebouncedSearch";
 
 const PAGE_SIZE = 20;
 
 const SCORE_PRESETS = [
-  { value: 60, label: "60+ Destacadas" },
-  { value: 40, label: "40+ Activas" },
   { value: 0, label: "0+ Todas" },
+  { value: 40, label: "40+ Activas" },
+  { value: 60, label: "60+ Destacadas" },
 ];
 
 const HUB_OPTIONS = [
+  { value: "all", label: "Todo el país" },
   { value: "arequipa_lima", label: "Arequipa y Lima" },
   { value: "arequipa", label: "Solo Arequipa" },
   { value: "lima", label: "Solo Lima" },
-  { value: "all", label: "Todo el país" },
 ];
 
 const SORT_OPTIONS = [
@@ -166,10 +168,16 @@ export default function OpportunitiesPage() {
   );
 
   // Filters
-  const [qInput, setQInput] = useState("");
-  const [qDebounced, setQDebounced] = useState("");
-  const [hub, setHub] = useState("arequipa_lima");
-  const [minScore, setMinScore] = useState(60);
+  const resetOffset = useCallback(() => setOffset(0), []);
+  const {
+    input: qInput,
+    setInput: setQInput,
+    debounced: qDebounced,
+    flushNow: flushSearchNow,
+    isWaiting: searchWaiting,
+  } = useDebouncedSearch(450, resetOffset);
+  const [hub, setHub] = useState("all");
+  const [minScore, setMinScore] = useState(0);
   const [tier, setTier] = useState("all");
   const [sortBy, setSortBy] = useState("recommended");
   const [priorityOnly, setPriorityOnly] = useState(false);
@@ -180,14 +188,6 @@ export default function OpportunitiesPage() {
   const [selectedListingId, setSelectedListingId] = useState<number | null>(null);
   const [profileConfidencePct, setProfileConfidencePct] = useState(0);
   const lastTrackedFilterRef = useRef<string>("");
-
-  useEffect(() => {
-    const t = window.setTimeout(() => {
-      setQDebounced(qInput);
-      setOffset(0);
-    }, 240);
-    return () => window.clearTimeout(t);
-  }, [qInput]);
 
   const loadMetadata = useCallback(async () => {
     try {
@@ -204,48 +204,66 @@ export default function OpportunitiesPage() {
     }
   }, []);
 
-  const loadDeals = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await api.getDeals({
-        q: qDebounced,
-        hub,
-        min_score: minScore,
-        tier,
-        sort_by: sortBy,
-        priority_only: priorityOnly,
-        unit_only: unitOnly,
-        in_stock_only: inStockOnly,
-        limit: PAGE_SIZE,
-        offset,
-      });
-      setDeals(res.items);
-      setTotal(res.total);
-      setProfileConfidencePct(res.profile_confidence_pct ?? 0);
-    } catch (err: unknown) {
-      setNotice({
-        kind: "err",
-        text:
-          err instanceof Error
-            ? err.message
-            : "Error consultando oportunidades del servidor.",
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, [qDebounced, hub, minScore, tier, sortBy, priorityOnly, unitOnly, inStockOnly, offset]);
+  const loadDeals = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      try {
+        const res = await api.getDeals(
+          {
+            q: qDebounced,
+            hub,
+            min_score: minScore,
+            tier,
+            sort_by: sortBy,
+            priority_only: priorityOnly,
+            unit_only: unitOnly,
+            in_stock_only: inStockOnly,
+            limit: PAGE_SIZE,
+            offset,
+          },
+          signal
+        );
+        if (signal?.aborted) return;
+        setDeals(res.items);
+        setTotal(res.total);
+        setProfileConfidencePct(res.profile_confidence_pct ?? 0);
+      } catch (err: unknown) {
+        if (
+          signal?.aborted ||
+          (err instanceof Error && err.name === "AbortError")
+        ) {
+          return;
+        }
+        setNotice({
+          kind: "err",
+          text:
+            err instanceof Error
+              ? err.message
+              : "Error consultando oportunidades del servidor.",
+        });
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [qDebounced, hub, minScore, tier, sortBy, priorityOnly, unitOnly, inStockOnly, offset]
+  );
 
   useEffect(() => {
     void loadMetadata();
   }, [loadMetadata]);
 
   useEffect(() => {
-    void loadDeals();
+    const controller = new AbortController();
+    void loadDeals(controller.signal);
+    return () => controller.abort();
   }, [loadDeals]);
 
   useEffect(() => {
     const trimmed = qDebounced.trim();
-    const isDefault = trimmed.length < 2 && !priorityOnly && hub === "arequipa_lima";
+    const isDefault =
+      trimmed.length < 2 && !priorityOnly && hub === "all" && minScore === 0;
     if (isDefault) return;
 
     const sig = JSON.stringify({ q: trimmed, hub, priorityOnly });
@@ -264,26 +282,25 @@ export default function OpportunitiesPage() {
             min_score: minScore,
           },
         })
-        .then(() => {
-          window.dispatchEvent(new CustomEvent("argos:preference-updated"));
-        })
         .catch(() => null);
     }, 550);
 
     return () => window.clearTimeout(t);
   }, [qDebounced, hub, priorityOnly, tier, minScore]);
 
-  const applyFilterPayload = useCallback((detail: Record<string, unknown>) => {
-    if (typeof detail.query === "string") {
-      setQInput(detail.query);
-      setQDebounced(detail.query);
-    }
-    if (typeof detail.hub === "string") setHub(detail.hub);
-    if (typeof detail.min_score === "number") setMinScore(detail.min_score);
-    if (typeof detail.priority_only === "boolean") setPriorityOnly(detail.priority_only);
-    if (typeof detail.unit_only === "boolean") setUnitOnly(detail.unit_only);
-    setOffset(0);
-  }, []);
+  const applyFilterPayload = useCallback(
+    (detail: Record<string, unknown>) => {
+      if (typeof detail.query === "string") {
+        flushSearchNow(detail.query);
+      }
+      if (typeof detail.hub === "string") setHub(detail.hub);
+      if (typeof detail.min_score === "number") setMinScore(detail.min_score);
+      if (typeof detail.priority_only === "boolean") setPriorityOnly(detail.priority_only);
+      if (typeof detail.unit_only === "boolean") setUnitOnly(detail.unit_only);
+      setOffset(0);
+    },
+    [flushSearchNow]
+  );
 
   useEffect(() => {
     const onOpenListing = (e: Event) => {
@@ -536,7 +553,13 @@ export default function OpportunitiesPage() {
         className="ledger-frame p-4 space-y-3.5"
       >
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="relative flex-1 max-w-xl">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              flushSearchNow();
+            }}
+            className="relative flex-1 max-w-xl"
+          >
             <Search
               className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]"
               aria-hidden="true"
@@ -545,11 +568,16 @@ export default function OpportunitiesPage() {
               type="search"
               value={qInput}
               onChange={(e) => setQInput(e.target.value)}
-              placeholder="Buscar modelo, marca, SKU, RAM o RTX..."
+              placeholder="Buscar modelo, marca, SKU, RAM o RTX... (Enter para buscar ya)"
               aria-label="Buscar oportunidades"
-              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] py-2 pl-9 pr-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)] focus:outline-none"
+              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] py-2 pl-9 pr-24 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)] focus:outline-none"
             />
-          </div>
+            {searchWaiting && (
+              <span className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 rounded bg-[var(--bg-well)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+                Enter ↵
+              </span>
+            )}
+          </form>
 
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ink-muted)]">
@@ -719,8 +747,16 @@ export default function OpportunitiesPage() {
                 </span>
               </button>
             )}
-            <div className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
-              {total.toLocaleString("es-PE")} resultados
+            <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+              <span>{total.toLocaleString("es-PE")} resultados</span>
+              <span aria-hidden="true">·</span>
+              <Link
+                href="/catalog"
+                title="Ver tabla con los 3,300+ productos completos (con y sin stock)"
+                className="font-sans text-[11px] font-medium text-[var(--emerald-signal)] hover:underline"
+              >
+                Ver todo el catálogo ({stats ? stats.total_skus.toLocaleString("es-PE") : "3,000+"}) →
+              </Link>
             </div>
           </div>
         </div>
@@ -763,8 +799,9 @@ export default function OpportunitiesPage() {
               setHub("all");
               setPriorityOnly(false);
               setUnitOnly(false);
+              setInStockOnly(true);
               setTier("all");
-              setQInput("");
+              flushSearchNow("");
             }}
             className="btn-tactile mt-4 inline-flex items-center rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-well)]"
           >

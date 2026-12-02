@@ -120,9 +120,28 @@ def _serialize_listing(
     }
 
 
+def apply_listing_search_filter(stmt, q: str | None):
+    """Apply multi-token case-insensitive matching across SKU, MPN, mini_code, brand, category, and title."""
+    cleaned = (q or "").strip()
+    if not cleaned:
+        return stmt
+    for token in cleaned.split()[:6]:
+        like = f"%{token}%"
+        stmt = stmt.where(
+            DistributorListing.title.ilike(like)
+            | DistributorListing.dist_sku.ilike(like)
+            | DistributorListing.mini_code.ilike(like)
+            | DistributorListing.part_number.ilike(like)
+            | DistributorListing.brand_raw.ilike(like)
+            | DistributorListing.category_name.ilike(like)
+            | DistributorListing.subcategory_name.ilike(like)
+        )
+    return stmt
+
+
 @router.get("")
 def list_deals(
-    min_score: int = Query(default=20, ge=0, le=100),
+    min_score: int = Query(default=0, ge=0, le=100),
     hub: str = Query(default="all", pattern="^(all|arequipa|lima|arequipa_lima)$"),
     unit_only: bool = Query(default=False),
     priority_only: bool = Query(default=False),
@@ -159,14 +178,7 @@ def list_deals(
         stmt = stmt.where(DistributorListing.category_tier == tier)
     if category:
         stmt = stmt.where(DistributorListing.category_name == category)
-    if q:
-        like = f"%{q.strip()}%"
-        stmt = stmt.where(
-            DistributorListing.title.ilike(like)
-            | DistributorListing.dist_sku.ilike(like)
-            | DistributorListing.part_number.ilike(like)
-            | DistributorListing.brand_raw.ilike(like)
-        )
+    stmt = apply_listing_search_filter(stmt, q)
 
     pref_model: LoadedPreferenceModel = load_preference_model(db)
     pref_map: dict[int, dict] = {}

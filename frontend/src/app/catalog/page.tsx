@@ -14,6 +14,7 @@ import {
 import { api, DashboardStats, DealItem } from "@/lib/api";
 import { ScoreBadge } from "@/components/ScoreBadge";
 import { ProductDetailModal } from "@/components/ProductDetailModal";
+import { useDebouncedSearch } from "@/lib/useDebouncedSearch";
 
 const PAGE_SIZE = 30;
 
@@ -24,8 +25,14 @@ export default function CatalogPage() {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [qInput, setQInput] = useState("");
-  const [qDebounced, setQDebounced] = useState("");
+  const resetOffset = useCallback(() => setOffset(0), []);
+  const {
+    input: qInput,
+    setInput: setQInput,
+    debounced: qDebounced,
+    flushNow: flushSearchNow,
+    isWaiting: searchWaiting,
+  } = useDebouncedSearch(450, resetOffset);
   const [distributor, setDistributor] = useState("all");
   const [tier, setTier] = useState("all");
   const [category, setCategory] = useState("");
@@ -36,47 +43,56 @@ export default function CatalogPage() {
   const [selectedListingId, setSelectedListingId] = useState<number | null>(null);
 
   useEffect(() => {
-    const t = window.setTimeout(() => {
-      setQDebounced(qInput);
-      setOffset(0);
-    }, 240);
-    return () => window.clearTimeout(t);
-  }, [qInput]);
-
-  useEffect(() => {
     api
       .getStats()
       .then((res) => setStats(res))
       .catch(() => null);
   }, []);
 
-  const loadCatalog = useCallback(async () => {
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const res = await api.searchCatalog({
-        q: qDebounced,
-        distributor,
-        tier,
-        category,
-        priority_only: priorityOnly,
-        in_stock_only: inStockOnly,
-        limit: PAGE_SIZE,
-        offset,
-      });
-      setItems(res.items);
-      setTotal(res.total);
-    } catch (err: unknown) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Error cargando el catálogo."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [qDebounced, distributor, tier, category, priorityOnly, inStockOnly, offset]);
+  const loadCatalog = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setErrorMsg(null);
+      try {
+        const res = await api.searchCatalog(
+          {
+            q: qDebounced,
+            distributor,
+            tier,
+            category,
+            priority_only: priorityOnly,
+            in_stock_only: inStockOnly,
+            limit: PAGE_SIZE,
+            offset,
+          },
+          signal
+        );
+        if (signal?.aborted) return;
+        setItems(res.items);
+        setTotal(res.total);
+      } catch (err: unknown) {
+        if (
+          signal?.aborted ||
+          (err instanceof Error && err.name === "AbortError")
+        ) {
+          return;
+        }
+        setErrorMsg(
+          err instanceof Error ? err.message : "Error cargando el catálogo."
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [qDebounced, distributor, tier, category, priorityOnly, inStockOnly, offset]
+  );
 
   useEffect(() => {
-    void loadCatalog();
+    const controller = new AbortController();
+    void loadCatalog(controller.signal);
+    return () => controller.abort();
   }, [loadCatalog]);
 
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -102,7 +118,13 @@ export default function CatalogPage() {
       {/* Filter Bar */}
       <section aria-label="Filtros de catálogo" className="ledger-frame p-4 space-y-3">
         <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
-          <div className="relative md:col-span-5">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              flushSearchNow();
+            }}
+            className="relative md:col-span-5"
+          >
             <Search
               className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]"
               aria-hidden="true"
@@ -113,9 +135,14 @@ export default function CatalogPage() {
               onChange={(e) => setQInput(e.target.value)}
               placeholder="Buscar por nombre, SKU, minicódigo o MPN..."
               aria-label="Buscar en catálogo"
-              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] py-2 pl-9 pr-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)] focus:outline-none"
+              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] py-2 pl-9 pr-20 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)] focus:outline-none"
             />
-          </div>
+            {searchWaiting && (
+              <span className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 rounded bg-[var(--bg-well)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+                Enter ↵
+              </span>
+            )}
+          </form>
 
           <div className="md:col-span-3">
             <select
@@ -216,7 +243,7 @@ export default function CatalogPage() {
             <button
               type="button"
               onClick={() => {
-                setQInput("");
+                flushSearchNow("");
                 setCategory("");
                 setDistributor("all");
                 setTier("all");

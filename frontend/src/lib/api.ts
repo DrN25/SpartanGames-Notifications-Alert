@@ -297,22 +297,24 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getStats: () => apiFetch<DashboardStats>("/api/deals/stats"),
-  getDeals: (params: Record<string, string | number | boolean>) => {
+  getDeals: (params: Record<string, string | number | boolean>, signal?: AbortSignal) => {
     const sp = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== "" && v !== undefined && v !== null) sp.set(k, String(v));
     });
     return apiFetch<{ total: number; profile_confidence_pct?: number; items: DealItem[] }>(
-      `/api/deals?${sp.toString()}`
+      `/api/deals?${sp.toString()}`,
+      signal ? { signal } : undefined
     );
   },
-  searchCatalog: (params: Record<string, string | number | boolean>) => {
+  searchCatalog: (params: Record<string, string | number | boolean>, signal?: AbortSignal) => {
     const sp = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== "" && v !== undefined && v !== null) sp.set(k, String(v));
     });
     return apiFetch<{ total: number; profile_confidence_pct?: number; items: DealItem[] }>(
-      `/api/catalog?${sp.toString()}`
+      `/api/catalog?${sp.toString()}`,
+      signal ? { signal } : undefined
     );
   },
   getListingDetail: (id: number) =>

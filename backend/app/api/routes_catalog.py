@@ -4,7 +4,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import asc, desc, func, select
 from sqlalchemy.orm import Session
 
-from app.api.routes_deals import _serialize_listing, load_cached_images_map, load_sparklines_map
+from app.api.routes_deals import (
+    _serialize_listing,
+    apply_listing_search_filter,
+    load_cached_images_map,
+    load_sparklines_map,
+)
 from app.db.models import Distributor, DistributorListing, PriceSnapshot
 from app.db.session import get_db
 from app.intelligence.categories import HIGH_PRIORITY_CATEGORIES
@@ -41,14 +46,7 @@ def search_catalog(
         stmt = stmt.where(DistributorListing.category_name.in_(HIGH_PRIORITY_CATEGORIES))
     if in_stock_only:
         stmt = stmt.where(DistributorListing.latest_stock_total > 0)
-    if q:
-        like = f"%{q.strip()}%"
-        stmt = stmt.where(
-            DistributorListing.title.ilike(like)
-            | DistributorListing.dist_sku.ilike(like)
-            | DistributorListing.part_number.ilike(like)
-            | DistributorListing.brand_raw.ilike(like)
-        )
+    stmt = apply_listing_search_filter(stmt, q)
 
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.execute(
